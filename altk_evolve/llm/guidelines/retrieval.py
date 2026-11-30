@@ -86,6 +86,7 @@ def select_guidelines(
     similarity_key: SimilarityKey = "source_task",
     near_core_thresh: float = 0.75,
     dedup_thresh: float = 0.90,
+    threshold: float | None = None,
     embedding_model: str | None = None,
 ) -> GuidelineSelection:
     """Select the always-on core plus the top-``top_k`` task-relevant guidelines.
@@ -107,6 +108,9 @@ def select_guidelines(
             >= this (already covered by the core).
         dedup_thresh: Drop a candidate whose content cosine to an already-kept candidate is
             >= this.
+        threshold: Minimum relevance (cosine of ``task_query`` to the ``similarity_key``) a
+            candidate needs to be retrieved. Never applies to the core, and ``top_k`` still
+            caps the result. ``None`` disables it.
         embedding_model: SentenceTransformer model name. Defaults to the configured model.
 
     Returns:
@@ -142,6 +146,8 @@ def select_guidelines(
     kept_content: list[np.ndarray] = []
     order = sorted(range(len(candidates)), key=lambda i: float(relevance[i]), reverse=True)
     for i in order:
+        if threshold is not None and float(relevance[i]) < threshold:
+            break  # ``order`` is sorted by relevance, so every remaining candidate is below it too.
         content_vec = cand_content_emb[i]
         if core_content_emb is not None and float(np.max(core_content_emb @ content_vec)) >= near_core_thresh:
             continue

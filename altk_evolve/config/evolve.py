@@ -68,12 +68,22 @@ class EvolveConfig(BaseSettings):
     retrieval_similarity_key: Literal["source_task", "guideline_text"] = "source_task"
     retrieval_near_core_thresh: float = Field(default=0.75, ge=0.0, le=1.0)
     retrieval_dedup_thresh: float = Field(default=0.90, ge=0.0, le=1.0)
+    # Minimum relevance (cosine of the task to the retrieval_similarity_key) a non-core
+    # candidate needs to be retrieved, so a task unlike anything in memory gets only the core.
+    # Never applies to the core. None (default) = no threshold, the previous behaviour.
+    retrieval_threshold: float | None = Field(default=None, ge=-1.0, le=1.0)
     evidence_filter: Literal["all", "success", "failure"] = "all"
 
     @field_validator("guidelines_prompts_dir", mode="before")
     @classmethod
     def _empty_prompts_dir_is_unset(cls, value: object) -> object:
         # EVOLVE_GUIDELINES_PROMPTS_DIR= would otherwise become Path(""), the current directory.
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("retrieval_threshold", mode="before")
+    @classmethod
+    def _empty_retrieval_threshold_is_unset(cls, value: object) -> object:
+        # EVOLVE_RETRIEVAL_THRESHOLD= means "no threshold", not a parse error.
         return None if isinstance(value, str) and not value.strip() else value
 
     @model_validator(mode="after")

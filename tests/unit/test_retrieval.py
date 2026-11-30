@@ -1,6 +1,8 @@
 """Unit tests for dosage-aware guideline selection (core + top-k retrieval)."""
 
+import zlib
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -260,6 +262,56 @@ class TestSelectGuidelines:
         assert [e.id for e in sel.core] == ["c"]
         assert sel.retrieved == []
 
+    def _threshold_pool(self):
+        # Against a "venmo" task: venmo scores 1.0, the generic task 0.5 (mock vectors are not normalised), spotify 0.0.
+        return [
+            _make_entity("spotify", "Spotify rule", task_description="a spotify task", support=1),
+            _make_entity("venmo", "Venmo rule", task_description="a venmo task", support=1),
+            _make_entity("generic", "Generic rule", task_description="some other task", support=1),
+        ]
+
+    def test_threshold_drops_candidates_below_it(self, mock_st):
+        self._model(mock_st)
+        sel = select_guidelines(self._threshold_pool(), "pay on venmo", top_k=5, core_support=3, threshold=0.4, embedding_model="test")
+        assert [e.id for e in sel.retrieved] == ["venmo", "generic"]
+
+    def test_a_candidate_exactly_at_the_threshold_is_kept(self, mock_st):
+        self._model(mock_st)
+        sel = select_guidelines(self._threshold_pool(), "pay on venmo", top_k=5, core_support=3, threshold=1.0, embedding_model="test")
+        assert [e.id for e in sel.retrieved] == ["venmo"]
+
+    def test_without_a_threshold_every_candidate_is_retrieved(self, mock_st):
+        self._model(mock_st)
+        sel = select_guidelines(self._threshold_pool(), "pay on venmo", top_k=5, core_support=3, threshold=None, embedding_model="test")
+        assert [e.id for e in sel.retrieved] == ["venmo", "generic", "spotify"]
+
+    def test_threshold_never_drops_the_core(self, mock_st):
+        self._model(mock_st)
+        core = _make_entity("c", "Email rule", task_description="an email task", support=3)
+        sel = select_guidelines(
+            [core, *self._threshold_pool()], "pay on venmo", top_k=5, core_support=3, threshold=0.99, embedding_model="test"
+        )
+        assert [e.id for e in sel.core] == ["c"]
+        assert [e.id for e in sel.retrieved] == ["venmo"]
+
+    def test_top_k_still_caps_candidates_above_the_threshold(self, mock_st):
+        self._model(mock_st)
+        sel = select_guidelines(self._threshold_pool(), "pay on venmo", top_k=1, core_support=3, threshold=0.4, embedding_model="test")
+        assert [e.id for e in sel.retrieved] == ["venmo"]
+
+    def test_threshold_applies_to_guideline_text_similarity(self, mock_st):
+        self._model(mock_st)
+        sel = select_guidelines(
+            self._threshold_pool(),
+            "pay on venmo",
+            top_k=5,
+            core_support=3,
+            similarity_key="guideline_text",
+            threshold=0.4,
+            embedding_model="test",
+        )
+        assert [e.id for e in sel.retrieved] == ["venmo", "generic"]
+
 
 @pytest.mark.unit
 def test_format_selection_renders_core_and_retrieved():
@@ -292,6 +344,7 @@ class TestClientSelectGuidelines:
         client.config.retrieval_similarity_key = "source_task"
         client.config.retrieval_near_core_thresh = 0.75
         client.config.retrieval_dedup_thresh = 0.90
+        client.config.retrieval_threshold = None
 
         captured = {}
 
@@ -323,11 +376,186 @@ class TestClientSelectGuidelines:
         client.config.retrieval_similarity_key = "source_task"
         client.config.retrieval_near_core_thresh = 0.75
         client.config.retrieval_dedup_thresh = 0.90
+        client.config.retrieval_threshold = None
 
         with patch.object(client, "get_all_entities", return_value=[]) as mock_get:
             client.select_guidelines("ns", "some task")
 
         mock_get.assert_called_once_with("ns", filters={"type": "guideline"}, limit=10000)
+
+    def _threshold_client(self, configured: float | None):
+        from altk_evolve.config.evolve import EvolveConfig
+        from altk_evolve.frontend.client.evolve_client import EvolveClient
+
+        client = EvolveClient.__new__(EvolveClient)
+        client.backend = MagicMock()
+        client.config = EvolveConfig(retrieval_threshold=configured)
+        return client
+
+    def _captured_threshold(self, client, **kwargs):
+        captured = {}
+
+        def fake_select(ents, task_query, **select_kwargs):
+            captured.update(select_kwargs)
+            return GuidelineSelection(core=[], retrieved=[])
+
+        with (
+            patch.object(client, "get_all_entities", return_value=[_make_entity("g", "a rule")]),
+            patch("altk_evolve.llm.guidelines.retrieval.select_guidelines", side_effect=fake_select),
+        ):
+            client.select_guidelines("ns", "some task", **kwargs)
+        return captured["threshold"]
+
+    def test_select_guidelines_passes_the_configured_threshold(self):
+        assert self._captured_threshold(self._threshold_client(0.42)) == 0.42
+
+    def test_select_guidelines_passes_no_threshold_by_default(self):
+        assert self._captured_threshold(self._threshold_client(None)) is None
+
+    def test_an_explicit_threshold_overrides_the_configured_one(self):
+        assert self._captured_threshold(self._threshold_client(0.42), threshold=0.6) == 0.6
+
+
+@pytest.mark.unit
+class TestRetrievalThresholdConfig:
+    def test_defaults_to_no_threshold(self, monkeypatch):
+        from altk_evolve.config.evolve import EvolveConfig
+
+        monkeypatch.delenv("EVOLVE_RETRIEVAL_THRESHOLD", raising=False)
+        assert EvolveConfig(_env_file=None).retrieval_threshold is None
+
+    def test_reads_the_environment_variable(self, monkeypatch):
+        from altk_evolve.config.evolve import EvolveConfig
+
+        monkeypatch.setenv("EVOLVE_RETRIEVAL_THRESHOLD", "0.35")
+        assert EvolveConfig(_env_file=None).retrieval_threshold == 0.35
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    def test_an_empty_variable_means_no_threshold(self, monkeypatch, value):
+        from altk_evolve.config.evolve import EvolveConfig
+
+        monkeypatch.setenv("EVOLVE_RETRIEVAL_THRESHOLD", value)
+        assert EvolveConfig(_env_file=None).retrieval_threshold is None
+
+    @pytest.mark.parametrize("value", ["1.5", "-1.5", "high"])
+    def test_rejects_a_value_outside_the_cosine_range(self, monkeypatch, value):
+        from pydantic import ValidationError
+
+        from altk_evolve.config.evolve import EvolveConfig
+
+        monkeypatch.setenv("EVOLVE_RETRIEVAL_THRESHOLD", value)
+        with pytest.raises(ValidationError):
+            EvolveConfig(_env_file=None)
+
+
+# The threshold over a real stored memory: EvolveClient, filesystem backend, EvolveConfig.
+# Only the embedding model is replaced, by a deterministic keyword model, so nothing is
+# downloaded. A text embeds as its count of words per topic, plus a hashed bag of its words
+# (so two guidelines on one topic are not duplicates of each other) and a small constant (so
+# a text with no topic words is not a zero vector). Tasks on the same topic score >= 0.78,
+# on different topics <= 0.07.
+_TOPICS = [
+    {"venmo", "money", "pay", "payment", "dollars", "transfer"},
+    {"spotify", "playlist", "songs", "tracks"},
+    {"email", "gmail", "reply"},
+    {"calendar", "meeting", "schedule"},
+    {"file", "disk", "config"},
+]
+
+
+class _KeywordModel:
+    def encode(self, texts: list[str], normalize_embeddings: bool = False) -> np.ndarray:
+        vectors = []
+        for text in texts:
+            words = [w for w in (w.strip(".,'!?;").lower() for w in text.split()) if len(w) > 3]
+            bag = np.zeros(256)
+            for word in words:
+                bag[zlib.crc32(word.encode()) % 256] += 0.5
+            vec = np.concatenate([[sum(w in topic for w in words) for topic in _TOPICS], bag, [0.3]])
+            vectors.append(vec / np.linalg.norm(vec))
+        return np.stack(vectors)
+
+
+# (id, guideline, task it was learned on, support). support >= 3 is core: always included.
+_MEMORY = [
+    ("core-confirm", "Confirm with the user before any irreversible action.", "general assistant task", 3),
+    ("venmo-login", "Log in to Venmo with the stored credentials before calling payment APIs.", "send money to a friend on venmo", 1),
+    ("venmo-amount", "Pass Venmo payment amounts as decimal strings, not floats.", "pay back a venmo request", 1),
+    ("spotify-playlist", "Look up a Spotify playlist by id, not by its display name.", "add songs to a spotify playlist", 1),
+    ("spotify-paging", "Spotify list endpoints are paginated; follow the next cursor.", "list all liked songs on spotify", 1),
+    ("gmail-thread", "Reply inside the existing Gmail thread instead of starting a new one.", "reply to an email in gmail", 1),
+    ("calendar-tz", "Create calendar events in the user's timezone, not UTC.", "schedule a meeting in google calendar", 1),
+    ("files-backup", "Copy a file before editing it in place.", "edit a config file on disk", 1),
+]
+_MEMORY_ID_BY_CONTENT = {content: mid for mid, content, *_ in _MEMORY}
+
+
+def _filesystem_client(data_dir: Path):
+    from altk_evolve.config.evolve import EvolveConfig
+    from altk_evolve.config.filesystem import FilesystemSettings
+    from altk_evolve.frontend.client.evolve_client import EvolveClient
+
+    # _env_file=None: a developer's .env (e.g. a configured threshold) must not leak in.
+    return EvolveClient(config=EvolveConfig(_env_file=None, backend="filesystem", settings=FilesystemSettings(data_dir=str(data_dir))))
+
+
+def _memory_ids(entities) -> list[str]:
+    return [_MEMORY_ID_BY_CONTENT[str(e.content)] for e in entities]
+
+
+@pytest.mark.unit
+class TestThresholdOverStoredMemory:
+    NAMESPACE = "memory"
+
+    @pytest.fixture(autouse=True)
+    def keyword_embeddings(self, monkeypatch):
+        monkeypatch.setattr("altk_evolve.llm.guidelines.retrieval._get_sentence_transformer", lambda _name: _KeywordModel())
+
+    @pytest.fixture
+    def data_dir(self, tmp_path: Path) -> Path:
+        from altk_evolve.schema.core import Entity
+
+        client = _filesystem_client(tmp_path)
+        client.create_namespace(self.NAMESPACE)
+        entities = [
+            Entity(type="guideline", content=content, metadata={"task_description": task, "support": support})
+            for _, content, task, support in _MEMORY
+        ]
+        client.update_entities(self.NAMESPACE, entities, enable_conflict_resolution=False)
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        ("task", "expected"),
+        [
+            ("transfer 20 dollars to Anna on venmo", {"venmo-login", "venmo-amount"}),
+            ("put my favourite tracks into a new spotify playlist", {"spotify-playlist", "spotify-paging"}),
+            ("reply to John's email in gmail", {"gmail-thread"}),
+            ("bake a sourdough bread", set()),
+        ],
+    )
+    def test_threshold_retrieves_only_the_matching_memories(self, data_dir, task, expected):
+        # A client over the same directory: the memory is read back from disk, not reused in-process.
+        selection = _filesystem_client(data_dir).select_guidelines(self.NAMESPACE, task, top_k=5, threshold=0.5)
+        assert _memory_ids(selection.core) == ["core-confirm"]
+        assert set(_memory_ids(selection.retrieved)) == expected
+
+    def test_without_a_threshold_top_k_is_filled_with_unrelated_memories(self, data_dir):
+        selection = _filesystem_client(data_dir).select_guidelines(self.NAMESPACE, "bake a sourdough bread", top_k=5)
+        assert _memory_ids(selection.core) == ["core-confirm"]
+        assert len(selection.retrieved) == 5
+
+    def test_threshold_from_the_environment_applies_to_select_guidelines(self, data_dir, monkeypatch):
+        monkeypatch.setenv("EVOLVE_RETRIEVAL_THRESHOLD", "0.5")
+        selection = _filesystem_client(data_dir).select_guidelines(self.NAMESPACE, "reply to John's email in gmail", top_k=5)
+        assert _memory_ids(selection.core) == ["core-confirm"]
+        assert _memory_ids(selection.retrieved) == ["gmail-thread"]
+
+    def test_top_k_still_caps_memories_above_the_threshold(self, data_dir):
+        selection = _filesystem_client(data_dir).select_guidelines(
+            self.NAMESPACE, "transfer 20 dollars to Anna on venmo", top_k=1, threshold=0.5
+        )
+        assert len(selection.retrieved) == 1
+        assert set(_memory_ids(selection.retrieved)) <= {"venmo-login", "venmo-amount"}
 
 
 @pytest.mark.unit
