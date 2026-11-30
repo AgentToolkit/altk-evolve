@@ -496,6 +496,7 @@ def _filesystem_client(data_dir: Path):
     from altk_evolve.frontend.client.evolve_client import EvolveClient
 
     # _env_file=None: a developer's .env (e.g. a configured threshold) must not leak in.
+    # Exported variables still apply; the TestThresholdOverStoredMemory fixture clears them.
     return EvolveClient(config=EvolveConfig(_env_file=None, backend="filesystem", settings=FilesystemSettings(data_dir=str(data_dir))))
 
 
@@ -509,6 +510,8 @@ class TestThresholdOverStoredMemory:
 
     @pytest.fixture(autouse=True)
     def keyword_embeddings(self, monkeypatch):
+        # _env_file=None skips .env but not the process environment: clear an exported threshold.
+        monkeypatch.delenv("EVOLVE_RETRIEVAL_THRESHOLD", raising=False)
         monkeypatch.setattr("altk_evolve.llm.guidelines.retrieval._get_sentence_transformer", lambda _name: _KeywordModel())
 
     @pytest.fixture
