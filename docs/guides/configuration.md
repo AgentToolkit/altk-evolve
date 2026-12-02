@@ -51,6 +51,10 @@ All configuration variables are prefixed with `EVOLVE_`.
 | `EVOLVE_SEGMENTATION_ENABLED` | Segment trajectories into logical subtasks before generating guidelines. Governs all three generation paths (`standard`, and both `consistency` methods). Disabled by default — see [Trajectory segmentation](#trajectory-segmentation) | `false` |
 | `EVOLVE_TRAJECTORY_MAX_STEPS` | Most trajectory steps rendered into a generation prompt (`standard` and `fast` consistency; not `accurate`) — see [Trajectory limits](#trajectory-limits) | `50` |
 | `EVOLVE_TRAJECTORY_MAX_STEP_CHARS` | Characters kept per step before truncation | `2000` |
+| `EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES` | Render the user messages after the task (corrections, approvals, pasted results) as `User` steps. Off drops every user message but the first, as before — see [What the trajectory shows](#what-the-trajectory-shows) | `false` |
+| `EVOLVE_TRAJECTORY_INCLUDE_TOOL_RESULTS` | Render tool results (`role: "tool"` messages) as `Observation` steps, named after the call they answer. Off drops them, as before | `false` |
+| `EVOLVE_TRIGGER_AS_CONDITION` | Treat a guideline's `trigger` as the condition for applying it: generation writes it as an observable condition, and consolidation and conflict resolution keep guidelines with different triggers apart — see [Triggers as conditions](#triggers-as-conditions). Off renders every prompt exactly as before | `false` |
+| `EVOLVE_RETRIEVAL_INCLUDE_TRIGGER` | Give the agent each guideline as `[When: <trigger>] <content>` instead of the content alone. Off returns the content alone, as before | `false` |
 | `EVOLVE_GUIDELINES_PROMPT` | Name of the prompt the standard guideline generator uses — see [Guideline prompt](#guideline-prompt) | `default` |
 | `EVOLVE_GUIDELINES_PROMPTS_DIR` | A directory of your own prompts, `<name>.jinja2`, selectable by name alongside the shipped ones | unset |
 | `EVOLVE_TRAJECTORY_TAIL_STEPS` | How much of the step budget is reserved for the **end** of a long run. `0` truncates head-only, as before — see [Trajectory limits](#trajectory-limits) | `0` |
@@ -104,6 +108,59 @@ of the same trajectory. One interaction to know about: with elision in effect, t
 `accurate` consistency method skips segmentation on any trajectory long enough to be elided,
 because its step numbering and the segmenter's stop agreeing across the gap. Trajectories
 within the step budget are unaffected, as is the `fast` method.
+
+#### What the trajectory shows
+
+By default the prompt shows the task (the first user message) and the agent's own steps,
+its reasoning and its tool calls. Every later user message and every tool result is dropped.
+A guideline that depends on the situation ("when the user asks how to check X, give the
+query; when they ask you to check it, run it yourself") is based on exactly those: what the
+user said after the task, and what a tool returned. Two settings add them as steps:
+
+```bash
+EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES=true  # **Step n - User:**
+EVOLVE_TRAJECTORY_INCLUDE_TOOL_RESULTS=true   # **Step n - Observation (run_sql):**
+```
+
+They are steps like any other: they count toward `EVOLVE_TRAJECTORY_MAX_STEPS`, are
+truncated at `EVOLVE_TRAJECTORY_MAX_STEP_CHARS` (with the number of characters left out
+stated), and number list positions. A processing profile can set either one in its
+guideline processor's config. Like the tail, they change what reaches the model, so leave
+them off when you compare against guidelines mined earlier.
+
+### Triggers as conditions
+
+Every generated guideline has a `trigger`, "when to apply this guideline", but the agent
+normally receives only its `content`. A lesson that is right only in some situations ("give the
+query and wait" when the user asks how to check something, but not when they ask the agent to
+check it) is then applied everywhere. Two settings make the trigger the condition the agent
+applies:
+
+```bash
+EVOLVE_TRIGGER_AS_CONDITION=true       # write and keep triggers as conditions
+EVOLVE_RETRIEVAL_INCLUDE_TRIGGER=true  # give the agent "[When: <trigger>] <content>"
+```
+
+- **`EVOLVE_TRIGGER_AS_CONDITION`** gives the prompts that write or rewrite guidelines one shared
+  rule. Generation (the `standard` prompts and both `consistency` methods) writes the trigger as
+  the condition itself (without a leading "When"), naming a signal the agent can observe (the user's words or a tool
+  result), based on what the user asks for, and keeps the condition out of `content`. When the
+  right action depends on what the user wants, it writes one guideline per case. Consolidation
+  merges only guidelines whose triggers mean the same thing. Conflict resolution sees each
+  guideline's trigger, does not treat guidelines with different triggers as a conflict, and keeps
+  the stored trigger on an update. Other entity types are unaffected.
+- **`EVOLVE_RETRIEVAL_INCLUDE_TRIGGER`** changes only what the agent receives, wherever the server
+  returns guidelines (`get_relevant_guidelines`, `get_guidelines`, `get_entities`): `[When: <trigger>]
+  <content>`. Both texts are passed verbatim, in any language; only the `When:` label is fixed. A guideline without a
+  trigger is returned as its content. It applies to guidelines already stored, so it can be tried
+  without re-mining.
+
+Both off (the default), every prompt and every returned guideline is exactly as before, so a run
+with them off is the baseline to compare against. A processing profile can set
+`trigger_as_condition` for generation; consolidation and conflict resolution read
+`EVOLVE_TRIGGER_AS_CONDITION` from the environment. The signals a condition is based on are often
+in later user messages and tool results, so these settings work best together with the two
+settings above. A single-turn run can still learn a condition from the task's own wording.
 
 ### Guideline prompt
 
@@ -167,6 +224,7 @@ template is Jinja2 and receives these variables:
 | `num_steps` | How many steps `trajectory_summary` covers (a subtask's, when segmented) |
 | `supporting_context` | Earlier conversation to interpret the steps by; empty if none |
 | `rules_section` | The rules or policies the agent worked under, rendered as a section; empty if none |
+| `trigger_rule` | Evolve's shared instructions for writing a guideline's `trigger` as the condition for applying it, and keeping that condition out of `content`. The shipped prompts render it; it is empty unless `EVOLVE_TRIGGER_AS_CONDITION` is on, and a prompt that leaves it out never gets the rule |
 | `constrained_decoding_supported` | Whether the model is held to the response schema. When false, the prompt must spell out the JSON format |
 | `outcome` | The evaluation's verdict; `outcome.success` is a boolean. Set only when the trajectory has an outcome, like the four below |
 | `failed_checks` | The checks the evaluation failed, at most 10, each truncated to 500 characters |

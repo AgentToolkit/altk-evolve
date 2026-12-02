@@ -32,6 +32,10 @@ Then generate guidelines that (a) guard against the weak steps and (b) reinforce
 {{ 5 + (extra_instructions | length) }}. **Look for patterns in problem structure and error handling.** If — and only if — the agent's responses include code or API calls, also look at API discovery, parameter usage (pay particular attention to optional parameters), authentication, and pagination.
 {{ 6 + (extra_instructions | length) }}. **Never mention your confidence assessment in the guideline text.** The agent being guided will never see this prompt and would not understand the reference.
 
+{% if trigger_rule -%}
+{{ trigger_rule }}
+
+{% endif -%}
 {% if not constrained_decoding_supported %}
 **Output Format (JSON):**
 ```json

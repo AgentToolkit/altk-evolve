@@ -17,6 +17,7 @@ from altk_evolve.embeddings import EmbeddingModel, get_embedding_model
 from altk_evolve.config.evolve import evolve_config
 from altk_evolve.config.llm import llm_settings
 from altk_evolve.hooks.manager import dispatch_llm_pre_call
+from altk_evolve.llm.guidelines.trigger_rule import TRIGGER_MERGE_RULE
 from altk_evolve.schema.core import RecordedEntity
 from altk_evolve.schema.exceptions import EvolveException
 from altk_evolve.schema.guidelines import (
@@ -452,6 +453,7 @@ def combine_cluster_with_members(
         constrained_decoding_supported=constrained_decoding_supported,
         merge_style="aggressive" if mode == "lossy" else "conservative",
         target_count=evolve_config.lossy_target_num_guidelines,
+        trigger_merge_rule=TRIGGER_MERGE_RULE if evolve_config.trigger_as_condition else "",
     )
 
     llm_messages = dispatch_llm_pre_call(

@@ -18,6 +18,9 @@ class GuidelineRuntime(BaseModel):
     trajectory_max_steps: int = Field(default=50, ge=1)
     trajectory_max_step_chars: int = Field(default=2000, ge=1)
     trajectory_tail_steps: int = Field(default=0, ge=0)
+    trajectory_include_user_messages: bool = False
+    trajectory_include_tool_results: bool = False
+    trigger_as_condition: bool = False
     # Prompt name, shipped or from EVOLVE_GUIDELINES_PROMPTS_DIR; see config/guideline_prompts.py.
     # Not checked here: only the standard generator uses it, and checks it when it renders, so a
     # runtime for the consistency pipelines (or one built from the environment) never fails on
@@ -65,5 +68,8 @@ class GuidelineRuntime(BaseModel):
             trajectory_max_steps=evolve_config.trajectory_max_steps,
             trajectory_max_step_chars=evolve_config.trajectory_max_step_chars,
             trajectory_tail_steps=evolve_config.trajectory_tail_steps,
+            trajectory_include_user_messages=evolve_config.trajectory_include_user_messages,
+            trajectory_include_tool_results=evolve_config.trajectory_include_tool_results,
+            trigger_as_condition=evolve_config.trigger_as_condition,
             guidelines_prompt=evolve_config.guidelines_prompt,
         )

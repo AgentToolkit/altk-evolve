@@ -29,6 +29,10 @@ Then, using that analysis, generate two kinds of guidelines: ones that guard aga
 {{ 4 + (extra_instructions | length) }}. **Look for patterns in problem structure and error handling.** If — and only if — the agent's responses include code or API calls, also look at API discovery, parameter usage (pay particular attention to optional parameters), authentication, and pagination.
 {{ 5 + (extra_instructions | length) }}. **Never mention uncertainty scores in the guideline text.** The agent being guided does not have access to them.
 
+{% if trigger_rule -%}
+{{ trigger_rule }}
+
+{% endif -%}
 {% if not constrained_decoding_supported %}
 **Output Format (JSON):**
 ```json

@@ -56,6 +56,10 @@ Use this history to interpret the new steps below, not as additional steps to le
    - Structured its approach to the problem
    - Handled errors or unexpected responses
 {% endif %}
+{% if trigger_rule -%}
+{{ trigger_rule }}
+
+{% endif -%}
 # Requirements the environment stated
 When a tool result, a check, a hook or an error message states a requirement (a file to update, a command to run, a format to follow), write a guideline that states that requirement as a step to take *before* the action it blocked. Name the files, sections, commands and formats exactly as the evidence states them. For example, write "Before running `deploy.sh`, export `DEPLOY_ENV` and log in with `vault login`", not "read the deploy script's error messages carefully".
 - Cover each stated requirement. Combine requirements in one guideline only when the same action triggers them, and then name each one.

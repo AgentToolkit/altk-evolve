@@ -14,7 +14,13 @@ The new retrieved entities are mentioned in the triple backticks. You have to an
 {{ new_entities }}
 ```
 
-You must return your response in the following JSON structure only:
+{% if trigger_merge_rule -%}
+# Conflicts between guidelines
+These entities include guidelines for an AI agent, each with a `trigger` that says when it applies. Guidelines whose triggers differ in meaning do not conflict, even when their actions are opposite: keep both (ADD the new one, NONE for the old one). UPDATE or DELETE a guideline only with one whose trigger means the same thing.
+
+{{ trigger_merge_rule }}
+
+{% endif %}You must return your response in the following JSON structure only:
 
 {
     "entities" : [

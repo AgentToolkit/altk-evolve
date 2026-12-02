@@ -32,8 +32,10 @@ DEFAULT_GUIDELINES_PROMPT = "default"
 
 SHIPPED_PROMPTS_DIR = Path(__file__).parents[1] / "llm" / "guidelines" / "prompts" / "generation"
 
-# The variables the standard generator renders a prompt with. The last five are set only when
-# the trajectory has an outcome; test for one with ``{% if outcome %}``.
+# The variables the standard generator renders a prompt with. ``trigger_rule`` is the shared
+# rule for writing a guideline's condition into its content (altk_evolve.llm.guidelines.trigger_rule);
+# a prompt may render it or leave it out. The last five are set only when the trajectory has an
+# outcome; test for one with ``{% if outcome %}``.
 TEMPLATE_VARIABLES = frozenset(
     {
         "task_instruction",
@@ -42,6 +44,7 @@ TEMPLATE_VARIABLES = frozenset(
         "supporting_context",
         "rules_section",
         "constrained_decoding_supported",
+        "trigger_rule",
         "outcome",
         "failed_checks",
         "omitted_checks",

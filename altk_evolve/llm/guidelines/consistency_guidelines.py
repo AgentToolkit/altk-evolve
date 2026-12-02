@@ -1,3 +1,4 @@
+from altk_evolve.llm.guidelines.trigger_rule import TRIGGER_RULE
 from altk_evolve.llm.guidelines.context import render_rules, render_supporting_context
 import json
 import logging
@@ -539,6 +540,7 @@ def _generate_guideline_result(
         constrained_decoding_supported=constrained_decoding_supported,
         extra_analysis_sentence=options.extra_analysis_sentence,
         extra_instructions=options.extra_instructions,
+        trigger_rule=TRIGGER_RULE if options.trigger_as_condition else "",
     )
 
     if debug_dir:
@@ -890,6 +892,7 @@ def _generate_fast_guideline_result(
         constrained_decoding_supported=constrained_decoding_supported,
         extra_analysis_sentence=options.extra_analysis_sentence,
         extra_instructions=options.extra_instructions,
+        trigger_rule=TRIGGER_RULE if options.trigger_as_condition else "",
     )
 
     if debug_dir:

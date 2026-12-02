@@ -84,6 +84,49 @@ The resampling behavior (sample count, per-step-type uncertainty metric) and the
 
 **Mixed-provider Phoenix syncs and `accurate` resampling:** resampling forwards `EVOLVE_CUSTOM_LLM_PROVIDER` for every step, regardless of which model the traced step actually used — it's treated as a single deployment-wide routing setting, not per-trace. This is fine when every trajectory in a sync comes from the same provider. If a namespace mixes traces from different providers (e.g. `claude-*` and `gpt-*` traces synced from the same Phoenix project) and `EVOLVE_CUSTOM_LLM_PROVIDER` resolves to `openai` — which it does by default whenever `OPENAI_API_KEY` or `OPENAI_BASE_URL` is set, even if you never set it explicitly — resampling forces every step through the OpenAI provider regardless of the traced model, and non-OpenAI steps fail or get misrouted. For mixed-provider syncs, either set `EVOLVE_CUSTOM_LLM_PROVIDER` to match the traces you're resampling and run `accurate` once per provider, or use `fast` (the default), which never resamples and has no provider-routing step to get wrong.
 
+## Triggers as conditions
+
+Each guideline has a `trigger` ("when to apply this guideline"), but by default the agent receives only its text (`content`). A lesson that is right only in some situations is then applied everywhere. For example, a namespace that learns from "How do I check fragmentation of X? I'll run it myself" can end up with "Give the user the query and wait", which is wrong for every request that asks the agent to do the check.
+
+With triggers as conditions, the agent receives each guideline with its trigger:
+
+> [When: the user asks how to check it or says they will run it themselves] Give the query and wait for their result.
+
+```bash
+# Write triggers as observable conditions, and keep them through consolidation and conflict resolution
+EVOLVE_TRIGGER_AS_CONDITION=true
+# Give the agent "[When: <trigger>] <content>" (also for guidelines already stored)
+EVOLVE_RETRIEVAL_INCLUDE_TRIGGER=true
+
+# Let the generator see what a condition is usually based on
+EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES=true   # later user messages: corrections, approvals, pasted results
+EVOLVE_TRAJECTORY_INCLUDE_TOOL_RESULTS=true    # tool results: errors, row counts, versions
+```
+
+**Which settings you need:**
+- **The full feature:** all four.
+- **Showing the triggers you already have:** `EVOLVE_RETRIEVAL_INCLUDE_TRIGGER` alone. Existing triggers are often task descriptions rather than conditions, so expect a smaller effect.
+- **Multi-turn conversations:** the condition usually comes from what the user says after the task ("I asked how to check it, not for you to run it"). Without `EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES`, the generator never sees that message.
+- **Single-turn runs with an evaluation (`outcome`):** the generator always sees the task's wording ("How do I check…" vs. "How much…"), so the rendering settings can stay off.
+
+**Comparing against the baseline.** With all four off, every prompt and every returned guideline is exactly as before, so you can process the same trajectories with the settings off and on and compare. The LLM eval does this on fixed scenarios. It prints the settings in effect at the top of its results.
+
+```bash
+set -a; source .env; set +a    # export the model settings for litellm
+
+# Baseline
+uv run pytest tests/llm/test_trigger_conditions_eval.py -m llm -v
+
+# Triggers as conditions
+EVOLVE_TRIGGER_AS_CONDITION=true \
+EVOLVE_RETRIEVAL_INCLUDE_TRIGGER=true \
+EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES=true \
+EVOLVE_TRAJECTORY_INCLUDE_TOOL_RESULTS=true \
+uv run pytest tests/llm/test_trigger_conditions_eval.py -m llm -v
+```
+
+A processing profile can set `trigger_as_condition` and the two rendering settings in its guideline processor's config. Consolidation and conflict resolution read `EVOLVE_TRIGGER_AS_CONDITION`, and retrieval reads `EVOLVE_RETRIEVAL_INCLUDE_TRIGGER`, from the environment only. See [Triggers as conditions](configuration.md#triggers-as-conditions) and [What the trajectory shows](configuration.md#what-the-trajectory-shows) for the details.
+
 ## Verifying output
 
 ```bash
@@ -94,6 +137,6 @@ Each guideline's `metadata.generation_method` is `"standard"`, `"consistency"` (
 
 ## See also
 
-- [Configuration](configuration.md) — model selection (`EVOLVE_GUIDELINES_MODEL`) and other environment variables
+- [Configuration](configuration.md) — model selection (`EVOLVE_GUIDELINES_MODEL`), triggers as conditions and trajectory rendering (`EVOLVE_TRIGGER_AS_CONDITION`, `EVOLVE_RETRIEVAL_INCLUDE_TRIGGER`, `EVOLVE_TRAJECTORY_INCLUDE_*`), and other environment variables
 - [Low-Code Tracing](low-code-tracing.md) — instrumenting your agent so traces reach Phoenix in the first place
 - [Phoenix Sync](phoenix-sync.md) — batch guideline generation from traced trajectories

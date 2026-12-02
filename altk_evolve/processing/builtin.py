@@ -44,6 +44,9 @@ class GuidelineConfig(GuidelineRuntime):
     trajectory_max_steps: int = Field(default_factory=lambda: _evolve_config().trajectory_max_steps, ge=1)
     trajectory_max_step_chars: int = Field(default_factory=lambda: _evolve_config().trajectory_max_step_chars, ge=1)
     trajectory_tail_steps: int = Field(default_factory=lambda: _evolve_config().trajectory_tail_steps, ge=0)
+    trajectory_include_user_messages: bool = Field(default_factory=lambda: _evolve_config().trajectory_include_user_messages)
+    trajectory_include_tool_results: bool = Field(default_factory=lambda: _evolve_config().trajectory_include_tool_results)
+    trigger_as_condition: bool = Field(default_factory=lambda: _evolve_config().trigger_as_condition)
     guidelines_prompt: str = Field(default_factory=lambda: _evolve_config().guidelines_prompt)
 
     # Keys added since GuidelineProcessor version "1" was first published, mapped to the
@@ -62,6 +65,11 @@ class GuidelineConfig(GuidelineRuntime):
         # manifest would produce — else the identity check at the end of resolve() fails.
         "extra_instructions": [],
         "guidelines_prompt": "default",
+        # Off: a revision stored before these existed rendered neither.
+        "trajectory_include_user_messages": False,
+        "trajectory_include_tool_results": False,
+        # Off: a revision stored before it existed was generated without the rule.
+        "trigger_as_condition": False,
     }
 
     @model_validator(mode="after")
