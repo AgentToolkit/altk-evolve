@@ -116,3 +116,135 @@ def test_a_profile_stored_before_the_flags_resolves_with_them_off(monkeypatch):
     # A profile published now captures the environment.
     current = manager.validate({"processors": [{"id": "g", "plugin": "evolve.guidelines", "config": {}}]}).manifest()
     assert [current["processors"][0]["config"][key] for key in keys] == [True, True]
+
+
+# --- Segmentation sees the same steps as generation ---
+
+CONTEXT = [{"role": "user", "content": "Earlier: keep statistics current on SALES tables."}]
+
+
+def _segmentation_prompt(messages, options, **kwargs):
+    from unittest.mock import MagicMock, patch
+
+    from altk_evolve.llm.guidelines.segmentation import segment_trajectory
+
+    response = MagicMock()
+    response.choices[0].message.content = '{"subtasks": []}'
+    with (
+        patch("altk_evolve.llm.guidelines.segmentation.completion", return_value=response) as completion,
+        patch("altk_evolve.llm.guidelines.segmentation.get_supported_openai_params", return_value=[]),
+        patch("altk_evolve.llm.guidelines.segmentation.supports_response_schema", return_value=False),
+    ):
+        segment_trajectory(messages, options=options, **kwargs)
+    return completion.call_args.kwargs["messages"][-1]["content"]
+
+
+def test_segmentation_renders_the_steps_generation_renders_when_context_supplies_the_task():
+    """With context_messages supplying the task, the first user message in ``messages`` is a
+    User step. A segmenter that parsed without the context took it as the task instead, so its
+    positions were one behind the steps_list the subtask ranges slice."""
+    options = GuidelineRuntime(trajectory_include_user_messages=True)
+    generated = parse_openai_agents_trajectory(CHAT, context_messages=CONTEXT, options=options)
+    assert generated["steps_list"][0] == "**Step 1 - User:**\nCollect statistics on SALES.ORDERS."
+
+    prompt = _segmentation_prompt(CHAT, options, context_messages=CONTEXT)
+    assert generated["trajectory_summary"] in prompt
+    # Without context the two parses are the same as before.
+    assert _parse(trajectory_include_user_messages=True)["trajectory_summary"] in _segmentation_prompt(CHAT, options)
+
+
+@pytest.mark.parametrize("module_path", ["altk_evolve.llm.guidelines.guidelines", "altk_evolve.llm.guidelines.consistency_guidelines"])
+def test_standard_and_fast_paths_forward_context_messages_to_the_segmenter(module_path, monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    import importlib
+
+    module = importlib.import_module(module_path)
+    messages = [{"role": "user", "content": "task"}] + [{"role": "assistant", "content": f"step {i}"} for i in range(6)]
+    options = GuidelineRuntime(segmentation_enabled=True, trajectory_include_user_messages=True)
+    response = MagicMock()
+    response.choices[0].message.content = '{"guidelines": []}'
+    with (
+        patch("altk_evolve.llm.guidelines.segmentation.segment_trajectory", return_value=[]) as segment,
+        patch.object(module, "completion", return_value=response),
+        patch.object(module, "get_supported_openai_params", return_value=[]),
+        patch.object(module, "supports_response_schema", return_value=False),
+    ):
+        if module_path.endswith(".guidelines"):
+            module.generate_guidelines(messages, options=options, context_messages=CONTEXT)
+        else:
+            module.generate_consistency_guidelines_fast({"messages": messages, "context_messages": CONTEXT}, options=options)
+    assert segment.call_args.kwargs["context_messages"] == CONTEXT
+
+
+# --- Accurate path: segment positions must be assistant positions ---
+
+# Assistant steps interleaved with tool results. Every assistant message is a non-empty string,
+# so the shape alone passes the accurate path's alignment gate.
+INTERLEAVED = [{"role": "user", "content": "Tidy the SALES tables."}]
+for _i in range(1, 7):
+    INTERLEAVED += [
+        {"role": "assistant", "content": f"Action A{_i}"},
+        {"role": "tool", "tool_call_id": f"c{_i}", "content": f"Result O{_i}"},
+    ]
+
+
+def test_accurate_gate_declines_when_tool_results_or_user_messages_shift_positions():
+    from altk_evolve.llm.guidelines.consistency_guidelines import _can_segment_trajectory
+
+    assert _can_segment_trajectory(INTERLEAVED, options=GuidelineRuntime()) is True
+    assert _can_segment_trajectory(INTERLEAVED, options=GuidelineRuntime(trajectory_include_tool_results=True)) is False
+    with_user = INTERLEAVED + [{"role": "user", "content": "Thanks, now also SALES.ITEMS."}, {"role": "assistant", "content": "A7"}]
+    assert _can_segment_trajectory(with_user, options=GuidelineRuntime(trajectory_include_user_messages=True)) is False
+
+
+def test_accurate_gate_keeps_segmenting_when_the_flags_add_no_step():
+    from altk_evolve.llm.guidelines.consistency_guidelines import _can_segment_trajectory
+
+    actions_only = [m for m in INTERLEAVED if m["role"] != "tool"]
+    options = GuidelineRuntime(trajectory_include_tool_results=True, trajectory_include_user_messages=True)
+    assert _can_segment_trajectory(actions_only, options=options) is True
+    # Added steps past a head-only window shift nothing the segmenter can reach.
+    tail_result = actions_only + [{"role": "tool", "tool_call_id": "c9", "content": "late"}]
+    assert (
+        _can_segment_trajectory(tail_result, options=GuidelineRuntime(trajectory_max_steps=6, trajectory_include_tool_results=True)) is True
+    )
+
+
+@pytest.mark.parametrize("include_tool_results", [False, True])
+def test_accurate_path_renders_the_action_a_segment_names(include_tool_results):
+    """A segment's 2-2 is O1 to a segmenter that renders tool results, but A2 to the accurate
+    renderer, which numbers assistant messages only. With tool results included the accurate
+    path must not segment; without them, segment 2-2 must render A2."""
+    from unittest.mock import MagicMock, patch
+
+    from altk_evolve.llm.guidelines import consistency_guidelines as module
+    from altk_evolve.schema.guidelines import SubtaskSegment
+
+    options = GuidelineRuntime(segmentation_enabled=True, trajectory_include_tool_results=include_tool_results, analysis_config={})
+    subtasks = [
+        SubtaskSegment(generalized_description="first", start_step=1, end_step=1, purpose="p"),
+        SubtaskSegment(generalized_description="second", start_step=2, end_step=2, purpose="p"),
+    ]
+    with (
+        patch.object(
+            module, "resample_trajectory", side_effect=lambda *a, **k: module.transform_trajectory_to_IR({"messages": INTERLEAVED})
+        ),
+        patch.object(
+            module,
+            "analyze_consistency",
+            side_effect=lambda **kw: ({"steps": [], "aggregate_trajectory_uncertainty": 0.5}, kw["trajectory"]),
+        ),
+        patch("altk_evolve.llm.guidelines.segmentation.segment_trajectory", return_value=subtasks) as segment,
+        patch.object(module, "_generate_guideline_result", return_value=MagicMock(guidelines=[])) as generate,
+    ):
+        module.generate_consistency_guidelines({"trace_id": "t", "messages": INTERLEAVED}, options=options)
+
+    ranges = [c.kwargs["step_range"] for c in generate.call_args_list]
+    if include_tool_results:
+        segment.assert_not_called()
+        assert ranges == [None]
+    else:
+        assert ranges == [(1, 1), (2, 2)]
+        rendered = module.format_trajectory_data(INTERLEAVED, {"step_uncertainties": {}}, step_range=(2, 2))
+        assert "Action A2" in rendered and "Result O1" not in rendered

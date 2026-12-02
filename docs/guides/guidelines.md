@@ -94,17 +94,17 @@ With triggers as conditions, the agent receives each guideline with its trigger:
 
 ```bash
 # Write triggers as observable conditions, and keep them through consolidation and conflict resolution
-EVOLVE_TRIGGER_AS_CONDITION=true
+export EVOLVE_TRIGGER_AS_CONDITION=true
 # Give the agent "[When: <trigger>] <content>" (also for guidelines already stored)
-EVOLVE_RETRIEVAL_INCLUDE_TRIGGER=true
+export EVOLVE_RETRIEVAL_INCLUDE_TRIGGER=true
 
 # Let the generator see what a condition is usually based on
-EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES=true   # later user messages: corrections, approvals, pasted results
-EVOLVE_TRAJECTORY_INCLUDE_TOOL_RESULTS=true    # tool results: errors, row counts, versions
+export EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES=true   # later user messages: corrections, approvals, pasted results
+export EVOLVE_TRAJECTORY_INCLUDE_TOOL_RESULTS=true    # tool results: errors, row counts, versions
 ```
 
 **Which settings you need:**
-- **The full feature:** all four.
+- **The full feature:** all four. If trajectories are processed through a processing profile, its guideline processor config also needs `trigger_as_condition`, `trajectory_include_user_messages` and `trajectory_include_tool_results`. A profile copies these three from the environment when it is published. A profile published before they existed resolves them to `false`, whatever the environment says, so set them in its config and apply it again.
 - **Showing the triggers you already have:** `EVOLVE_RETRIEVAL_INCLUDE_TRIGGER` alone. Existing triggers are often task descriptions rather than conditions, so expect a smaller effect.
 - **Multi-turn conversations:** the condition usually comes from what the user says after the task ("I asked how to check it, not for you to run it"). Without `EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES`, the generator never sees that message.
 - **Single-turn runs with an evaluation (`outcome`):** the generator always sees the task's wording ("How do I check…" vs. "How much…"), so the rendering settings can stay off.
@@ -114,7 +114,11 @@ EVOLVE_TRAJECTORY_INCLUDE_TOOL_RESULTS=true    # tool results: errors, row count
 ```bash
 set -a; source .env; set +a    # export the model settings for litellm
 
-# Baseline
+# Baseline: all four forced off, whatever .env or the shell sets
+EVOLVE_TRIGGER_AS_CONDITION=false \
+EVOLVE_RETRIEVAL_INCLUDE_TRIGGER=false \
+EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES=false \
+EVOLVE_TRAJECTORY_INCLUDE_TOOL_RESULTS=false \
 uv run pytest tests/llm/test_trigger_conditions_eval.py -m llm -v
 
 # Triggers as conditions

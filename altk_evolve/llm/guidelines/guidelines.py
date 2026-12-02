@@ -572,7 +572,7 @@ def generate_guidelines(
         from altk_evolve.llm.guidelines.segmentation import segment_trajectory  # avoid circular import
 
         try:
-            subtasks = segment_trajectory(messages, options=options)
+            subtasks = segment_trajectory(messages, options=options, context_messages=context_messages)
         except Exception as e:
             logger.warning(f"Trajectory segmentation failed, falling back to full trajectory: {e}")
             subtasks = []
