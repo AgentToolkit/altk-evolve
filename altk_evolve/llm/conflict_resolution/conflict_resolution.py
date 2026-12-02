@@ -3,6 +3,8 @@ import json
 import os
 
 from jinja2 import Template
+
+from altk_evolve.llm.guidelines.trigger_rule import TRIGGER_MERGE_RULE
 from altk_evolve.config.llm import LLMSettings, llm_settings
 from altk_evolve.hooks.manager import dispatch_llm_pre_call, hooks_active
 from altk_evolve.hooks.types import HookType
@@ -125,8 +127,9 @@ def resolve_conflicts(
     settings: LLMSettings | None = None,
 ) -> list[EntityUpdate]:
     settings = settings or llm_settings
-    simplified_old_entities = SimpleEntity.from_recorded_entities(old_entities)
-    simplified_new_entities = SimpleEntity.from_recorded_entities(new_entities)
+    triggers_on = _trigger_as_condition()
+    simplified_old_entities = SimpleEntity.from_recorded_entities(old_entities, include_trigger=triggers_on)
+    simplified_new_entities = SimpleEntity.from_recorded_entities(new_entities, include_trigger=triggers_on)
     new_entities_by_id = {entity.id: entity for entity in new_entities}
     # UPDATE verdicts carry the OLD stored id (kept unchanged, per the prompt),
     # not the temp id new_entities_by_id is keyed by, so map incoming entities
@@ -140,6 +143,8 @@ def resolve_conflicts(
     # instructions afterward so a hook cannot replace them in its response.
     for entity in simplified_old_entities + simplified_new_entities:
         entity.content = _apply_llm_pre_call(entity.content, settings.conflict_resolution_model)
+        if entity.trigger is not None:
+            entity.trigger = str(_apply_llm_pre_call(entity.trigger, settings.conflict_resolution_model))
     if custom_update_entities_prompt is not None:
         custom_update_entities_prompt = str(_apply_llm_pre_call(custom_update_entities_prompt, settings.conflict_resolution_model))
     prompt = get_update_entities_messages(simplified_old_entities, simplified_new_entities, custom_update_entities_prompt)
@@ -219,6 +224,11 @@ def resolve_conflicts(
                     for sticky_key in _STICKY_STORED_METADATA_KEYS:
                         if sticky_key in stored_metadata:
                             merged[sticky_key] = stored_metadata[sticky_key]
+                    # With triggers as conditions, a guideline is only updated by one whose trigger
+                    # means the same, so the stored trigger still describes the updated content.
+                    # Taking the incoming one would let the trigger drift from what was stored.
+                    if triggers_on and update.type == "guideline" and stored_metadata.get("trigger"):
+                        merged["trigger"] = stored_metadata["trigger"]
                     update.metadata = merged
 
             return entity_updates
@@ -241,6 +251,13 @@ def resolve_conflicts(
     raise EvolveException("Failed to resolve conflicts after 3 attempts") from last_error
 
 
+def _trigger_as_condition() -> bool:
+    # Looked up at call time: tests and callers replace the config object.
+    import altk_evolve.config.evolve
+
+    return altk_evolve.config.evolve.evolve_config.trigger_as_condition
+
+
 def get_update_entities_messages(
     old_entities: list["SimpleEntity"],
     new_entities: list["SimpleEntity"],
@@ -252,8 +269,15 @@ def get_update_entities_messages(
 
     prompt_input = {
         "custom_update_entities_prompt": custom_update_entities_prompt,
-        "old_entities": json.dumps([entity.model_dump(mode="json") for entity in old_entities], indent=4),
-        "new_entities": json.dumps([entity.model_dump(mode="json") for entity in new_entities], indent=4),
+        # A trigger is set only with EVOLVE_TRIGGER_AS_CONDITION on; unset, it is left out, so the
+        # entities read exactly as before.
+        "old_entities": json.dumps([entity.model_dump(mode="json", exclude_none=True) for entity in old_entities], indent=4),
+        "new_entities": json.dumps([entity.model_dump(mode="json", exclude_none=True) for entity in new_entities], indent=4),
+        # With triggers as conditions on, only guidelines whose triggers mean the same may be merged
+        # (see altk_evolve.llm.guidelines.trigger_rule); other entity types have no trigger.
+        "trigger_merge_rule": TRIGGER_MERGE_RULE
+        if _trigger_as_condition() and any(e.type == "guideline" for e in old_entities + new_entities)
+        else "",
     }
     prompt_file = Path(__file__).parent / "prompts/conflict_resolution.jinja2"
 

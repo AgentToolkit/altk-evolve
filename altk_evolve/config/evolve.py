@@ -24,6 +24,22 @@ class EvolveConfig(BaseSettings):
     trajectory_max_steps: int = Field(default=50, ge=1)
     trajectory_max_step_chars: int = Field(default=2000, ge=1)
     trajectory_tail_steps: int = Field(default=0, ge=0)
+    # What parse_openai_agents_trajectory renders besides the agent's own steps. Both off by
+    # default, which keeps the historical prompt: every user message but the first, and every
+    # tool result, is dropped. On, they become steps (and spend step budget), so the generator
+    # sees the signals a conditional guideline is based on.
+    #   trajectory_include_user_messages - later user messages (corrections, approvals, pasted
+    #                                      results) as "User" steps.
+    #   trajectory_include_tool_results  - tool results (role "tool") as "Observation" steps,
+    #                                      named after the call they answer.
+    trajectory_include_user_messages: bool = False
+    trajectory_include_tool_results: bool = False
+    # Treat a guideline's trigger as the condition for applying it: the prompts that write or
+    # rewrite guidelines (generation, consolidation, conflict resolution of guidelines) get the
+    # rules in altk_evolve.llm.guidelines.trigger_rule, and conflict resolution sees each
+    # guideline's trigger. Off by default: every prompt then renders exactly as before, which
+    # is also the baseline to compare against.
+    trigger_as_condition: bool = False
     # Name of the prompt the standard guideline generator renders: one shipped with Evolve, or
     # one in guidelines_prompts_dir. See altk_evolve/config/guideline_prompts.py.
     guidelines_prompt: str = "default"
@@ -66,6 +82,12 @@ class EvolveConfig(BaseSettings):
     # (see validator below) so it can never drop a guideline that qualifies for the core.
     min_support: int = Field(default=1, ge=1)
     retrieval_similarity_key: Literal["source_task", "guideline_text"] = "source_task"
+    # Give the agent each guideline with its trigger, as "[When: <trigger>] <content>", wherever the
+    # server returns guidelines (get_relevant_guidelines, get_guidelines, get_entities). A
+    # guideline without a trigger is returned as before. Off by default: the agent gets only the
+    # content, as before. Independent of trigger_as_condition, so it also applies to guidelines
+    # stored before that setting existed.
+    retrieval_include_trigger: bool = False
     retrieval_near_core_thresh: float = Field(default=0.75, ge=0.0, le=1.0)
     retrieval_dedup_thresh: float = Field(default=0.90, ge=0.0, le=1.0)
     evidence_filter: Literal["all", "success", "failure"] = "all"

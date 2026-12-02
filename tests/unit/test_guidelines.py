@@ -819,7 +819,7 @@ class TestSegmentationFlag:
         with patch("altk_evolve.llm.guidelines.segmentation.segment_trajectory", return_value=subtasks) as mock_segment:
             results = generate_guidelines(self.MESSAGES)
 
-        mock_segment.assert_called_once_with(self.MESSAGES, options=GuidelineRuntime.from_settings())
+        mock_segment.assert_called_once_with(self.MESSAGES, options=GuidelineRuntime.from_settings(), context_messages=None)
         assert mock_completion.call_count == 2
         assert [r.task_description for r in results] == [s.generalized_description for s in subtasks]
 
@@ -1256,7 +1256,7 @@ class TestSegmentationUnderElisionWithDedupe:
         prompts: list[str] = []
         segmenter_calls: list[int] = []
 
-        def segment(messages, *, options=None):
+        def segment(messages, *, options=None, context_messages=None):
             segmenter_calls.append(1)
             return subtasks
 

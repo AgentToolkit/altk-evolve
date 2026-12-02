@@ -9,10 +9,23 @@ class SimpleEntity(BaseModel):
     id: str = Field(description="The unique ID of an entity.")
     type: str = Field(description="The type of the entity.")
     content: str | list | dict = Field(description="The content of the entity.")
+    # Set only for guidelines, and only with EVOLVE_TRIGGER_AS_CONDITION on; left out of the
+    # prompt otherwise (see get_update_entities_messages), so the prompt is unchanged.
+    trigger: str | None = Field(default=None, description="When the guideline applies.")
 
     @staticmethod
-    def from_recorded_entities(entities: list[RecordedEntity]) -> list["SimpleEntity"]:
-        return [SimpleEntity(id=entity.id, type=entity.type, content=entity.content) for entity in entities]
+    def from_recorded_entities(entities: list[RecordedEntity], *, include_trigger: bool = False) -> list["SimpleEntity"]:
+        return [
+            SimpleEntity(
+                id=entity.id,
+                type=entity.type,
+                content=entity.content,
+                trigger=(str((entity.metadata or {}).get("trigger") or "") or None)
+                if include_trigger and entity.type == "guideline"
+                else None,
+            )
+            for entity in entities
+        ]
 
 
 class EntityUpdate(BaseModel):

@@ -1,0 +1,6 @@
+# Triggers
+The agent receives each guideline as "[When: <trigger>] <content>", so the trigger is the condition for applying it.
+- The trigger is the condition itself, without a leading "When": a signal the agent can observe (the user's words or a tool result), based on what the user asks for, not on the kind of operation or data, and never on this trajectory.
+- `content` is only the action: start it with a verb and repeat no condition.
+- Write one guideline per case. If any guideline fits only some user requests (asking how vs. for the result, approving first), its trigger excludes the others, e.g. "the user asks for the result and not to see the query first". With no clear signal, the agent does the step itself.
+- A lesson that always holds gets that situation as its trigger. A one-off request is never a general rule.

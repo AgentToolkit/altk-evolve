@@ -21,10 +21,15 @@ Each guideline is labelled with a 0-based index; refer to those indices in `sour
 # Your Task
 {% if merge_style == "aggressive" %}
 Combine the above guidelines into a SMALL set (aim for about {{ target_count }}) of HIGH-QUALITY, CONSOLIDATED guidelines. Merge liberally: group guidelines that address related actions or the same phase of work, even if the wording differs.
+{%- if trigger_merge_rule %} Merging liberally never merges guidelines whose triggers differ in meaning; see "Triggers" below.{% endif %}
 {% else %}
 Combine the above guidelines LOSSLESSLY into a smaller set of HIGH-QUALITY, CONSOLIDATED, NON-REDUNDANT guidelines. Merge two guidelines ONLY when following one is equivalent to following the other (same action, same trigger); differences in wording or examples are fine to merge. If two guidelines address DIFFERENT actions, triggers, APIs, or edge cases, KEEP THEM SEPARATE — when in doubt, do not merge.
 {% endif %}
 
+{% if trigger_merge_rule -%}
+{{ trigger_merge_rule }}
+
+{% endif -%}
 **Things to Remember:**
 1. Each consolidated guideline must be self-contained, clear and actionable.
 2. Preserve important nuances and specific technical details (API names, parameter names, etc.).

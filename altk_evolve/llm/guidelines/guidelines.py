@@ -1,3 +1,4 @@
+from altk_evolve.llm.guidelines.trigger_rule import TRIGGER_RULE
 from altk_evolve.llm.guidelines.context import render_rules, render_supporting_context
 import json
 import logging
@@ -212,6 +213,23 @@ def trajectory_step_window(total_steps: int, *, max_steps: int, tail_steps: int)
     return max_steps - tail, tail
 
 
+def _message_text(content: object) -> str:
+    """The text of a user or tool message, whose content may be a string or a list of parts."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(part.get("text", "") if isinstance(part, dict) else str(part) for part in content).strip()
+    return "" if content is None else json.dumps(content, ensure_ascii=False, default=str)
+
+
+def _observation_step(message: dict, earlier_steps: list[dict]) -> dict:
+    """A ``role: "tool"`` message as an observation, named after the call it answers."""
+    call_id = message.get("tool_call_id")
+    call_name = next((s["name"] for s in reversed(earlier_steps) if call_id and s.get("call_id") == call_id), None)
+    text = _message_text(message.get("content"))
+    return {"type": "observation", "content": text if text.strip() else "(no output)", "name": message.get("name") or call_name or "tool"}
+
+
 def parse_openai_agents_trajectory(
     messages: list[dict], *, context_messages: list[dict] | None = None, options: GuidelineRuntime | None = None
 ) -> dict:
@@ -233,6 +251,13 @@ def parse_openai_agents_trajectory(
     the segmenter saw. For the same reason ``**Step n**`` labels number *list positions*,
     so the marker occupies a position of its own and the label of a step still equals its
     index. ``num_steps`` counts real steps only.
+
+    **User messages and tool results.** By default only the agent's own steps are rendered:
+    every user message but the first (the task) and every tool result is dropped. With
+    ``trajectory_include_user_messages`` later user messages become "User" steps, and with
+    ``trajectory_include_tool_results`` tool results become "Observation" steps named after
+    the call they answer. Both are steps like any other: they count toward the step budget and
+    their labels number list positions.
 
     Returns:
         dict with:
@@ -258,6 +283,10 @@ def parse_openai_agents_trajectory(
                 task_instruction = message["content"]
             else:
                 raise EvolveException("First user message was not a task instruction.")
+        elif message.get("role") == "user" and options.trajectory_include_user_messages:
+            text = _message_text(message.get("content"))
+            if text.strip():
+                agent_steps.append({"type": "user", "content": text, "raw": message})
 
         # Extract assistant reasoning/messages
         if message.get("role") == "assistant":
@@ -294,6 +323,8 @@ def parse_openai_agents_trajectory(
                                 "type": "action",
                                 "content": function_description,
                                 "raw": assistant_response,
+                                "call_id": assistant_response["id"],
+                                "name": assistant_response["function"]["name"],
                             }
                         )
                     else:
@@ -330,9 +361,14 @@ def parse_openai_agents_trajectory(
                             "type": "action",
                             "content": function_description,
                             "raw": call,
+                            "call_id": call.get("id"),
+                            "name": name,
                         }
                     )
             # Any other shape (e.g. empty content and no tool_calls) contributes no steps.
+
+        elif message.get("role") == "tool" and options.trajectory_include_tool_results:
+            agent_steps.append(_observation_step(message, agent_steps))
 
     head, tail = trajectory_step_window(len(agent_steps), max_steps=options.trajectory_max_steps, tail_steps=options.trajectory_tail_steps)
     steps_omitted = len(agent_steps) - head - tail
@@ -357,19 +393,28 @@ def parse_openai_agents_trajectory(
         content = step["content"]
         # Truncate long content
         if len(content) > max_step_chars:
-            content = content[:max_step_chars] + "..."
+            if step_type in ("user", "observation"):
+                # Say how much is missing: a silent cut makes absent rows look like rows the
+                # tool never returned.
+                content = content[:max_step_chars] + f"\n[... {len(content) - max_step_chars} more characters omitted]"
+            else:
+                content = content[:max_step_chars] + "..."
 
         if step_type == "reasoning":
             steps_list.append(f"**Step {i} - Reasoning:**\n{content}")
         elif step_type == "action":
             steps_list.append(f"**Step {i} - Action:**\n{content}")
+        elif step_type == "user":
+            steps_list.append(f"**Step {i} - User:**\n{content}")
+        elif step_type == "observation":
+            steps_list.append(f"**Step {i} - Observation ({step['name']}):**\n{content}")
 
     return {
         "task_instruction": task_instruction or DEFAULT_TASK_DESCRIPTION,
         "trajectory_summary": "\n\n".join(steps_list),
         "steps_list": steps_list,
         "function_calls": function_calls,
-        "num_steps": len([s for s in kept if s is not None and s["type"] in ["action", "reasoning"]]),
+        "num_steps": len([s for s in kept if s is not None]),
         "steps_omitted": steps_omitted,
         "marker_index": head if tail else None,
     }
@@ -416,6 +461,7 @@ def _generate_guidelines_for_segment(
         num_steps=num_steps,
         trajectory_summary=trajectory_slice,
         constrained_decoding_supported=constrained_decoding_supported,
+        trigger_rule=TRIGGER_RULE if options.trigger_as_condition else "",
         **outcome_context,
     )
 
@@ -526,7 +572,7 @@ def generate_guidelines(
         from altk_evolve.llm.guidelines.segmentation import segment_trajectory  # avoid circular import
 
         try:
-            subtasks = segment_trajectory(messages, options=options)
+            subtasks = segment_trajectory(messages, options=options, context_messages=context_messages)
         except Exception as e:
             logger.warning(f"Trajectory segmentation failed, falling back to full trajectory: {e}")
             subtasks = []

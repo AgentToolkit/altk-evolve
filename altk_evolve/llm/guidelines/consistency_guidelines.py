@@ -1,3 +1,4 @@
+from altk_evolve.llm.guidelines.trigger_rule import TRIGGER_RULE
 from altk_evolve.llm.guidelines.context import render_rules, render_supporting_context
 import json
 import logging
@@ -279,6 +280,11 @@ def _can_segment_trajectory(messages: list[dict], *, options: GuidelineRuntime |
     first tail step onwards a list position no longer equals a positional step number, while
     transform_trajectory_to_IR keeps counting straight through. Head-only truncation — the
     default — keeps the alignment: it only shortens the range the segmenter can reach.
+
+    Also False when EVOLVE_TRAJECTORY_INCLUDE_USER_MESSAGES or _TOOL_RESULTS adds a User or
+    Observation step inside the rendered window. Those steps take list positions the segmenter
+    numbers, but transform_trajectory_to_IR and format_trajectory_data count assistant messages
+    only, so every position after the first such step would address the wrong action.
     """
     for msg in messages:
         if msg.get("role") != "assistant":
@@ -301,16 +307,30 @@ def _can_segment_trajectory(messages: list[dict], *, options: GuidelineRuntime |
     # would be a second thing to keep in step with it, and parsing is pure and cheap next to
     # this path's resampling calls.
     options = options or GuidelineRuntime.from_settings()
-    if options.trajectory_tail_steps:
+    includes_extra_steps = options.trajectory_include_user_messages or options.trajectory_include_tool_results
+    if options.trajectory_tail_steps or includes_extra_steps:
         try:
-            elided = parse_openai_agents_trajectory(messages, options=options)["steps_omitted"]
+            parsed = parse_openai_agents_trajectory(messages, options=options)
+            # Exact rather than a count reimplemented here: the window is aligned iff the
+            # added steps leave it as it renders without them. Steps added only past a
+            # head-only window shift nothing the segmenter can reach.
+            shifted = includes_extra_steps and (
+                parsed["steps_list"]
+                != parse_openai_agents_trajectory(
+                    messages,
+                    options=options.model_copy(
+                        update={"trajectory_include_user_messages": False, "trajectory_include_tool_results": False}
+                    ),
+                )["steps_list"]
+            )
         except Exception as e:
             # segment_trajectory would hit the same parse error inside the caller's try and
             # fall back to the full trajectory; declining here keeps that outcome instead of
             # raising after resampling has already been paid for.
             logger.warning(f"Segmentation failed, falling back to full trajectory: {e}")
             return False
-        if elided:
+        # marker_index, not steps_omitted: head-only truncation omits steps too, without moving any.
+        if parsed["marker_index"] is not None or shifted:
             return False
     return True
 
@@ -539,6 +559,7 @@ def _generate_guideline_result(
         constrained_decoding_supported=constrained_decoding_supported,
         extra_analysis_sentence=options.extra_analysis_sentence,
         extra_instructions=options.extra_instructions,
+        trigger_rule=TRIGGER_RULE if options.trigger_as_condition else "",
     )
 
     if debug_dir:
@@ -890,6 +911,7 @@ def _generate_fast_guideline_result(
         constrained_decoding_supported=constrained_decoding_supported,
         extra_analysis_sentence=options.extra_analysis_sentence,
         extra_instructions=options.extra_instructions,
+        trigger_rule=TRIGGER_RULE if options.trigger_as_condition else "",
     )
 
     if debug_dir:
@@ -1047,7 +1069,7 @@ def generate_consistency_guidelines_fast(
         from altk_evolve.llm.guidelines.segmentation import segment_trajectory  # avoid circular import
 
         try:
-            subtasks = segment_trajectory(messages, options=options)
+            subtasks = segment_trajectory(messages, options=options, context_messages=trajectory.get("context_messages"))
         except Exception as e:
             logger.warning(f"Trajectory segmentation failed, falling back to full trajectory: {e}")
             subtasks = []

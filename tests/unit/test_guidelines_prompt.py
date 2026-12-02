@@ -88,12 +88,18 @@ PREVIOUS_DEFAULT = Path(__file__).parents[1] / "data" / "generate_guidelines-773
 _COMMENT = re.compile(r"\{#-.*?-#\}", re.DOTALL)
 
 
+# The one addition to the default since: the trigger rule, rendered only with
+# EVOLVE_TRIGGER_AS_CONDITION on (see test_trigger_conditions_baseline.py).
+_TRIGGER_RULE_BLOCK = "{% if trigger_rule -%}\n{{ trigger_rule }}\n\n{% endif -%}\n"
+
+
 def test_the_default_prompt_is_the_previous_template_plus_its_description():
     text = (SHIPPED_PROMPTS_DIR / "default.jinja2").read_text(encoding="utf-8")
     comment = _COMMENT.match(text)
 
     assert comment is not None
-    assert text[comment.end() :] == "\n" + PREVIOUS_DEFAULT.read_text(encoding="utf-8")
+    assert text.count(_TRIGGER_RULE_BLOCK) == 1
+    assert text[comment.end() :].replace(_TRIGGER_RULE_BLOCK, "") == "\n" + PREVIOUS_DEFAULT.read_text(encoding="utf-8")
 
 
 def _render_inputs():
@@ -109,6 +115,8 @@ def _render_inputs():
             supporting_context=context,
             rules_section=rules,
             constrained_decoding_supported=constrained,
+            # What the generator passes with EVOLVE_TRIGGER_AS_CONDITION off.
+            trigger_rule="",
         )
         if outcome is not None:
             values |= dict(

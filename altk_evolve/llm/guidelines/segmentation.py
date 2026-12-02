@@ -71,11 +71,13 @@ def one_pass_task_description(slices: list[tuple[SubtaskSegment, list[str], int]
     return slices[0][0].generalized_description if len(slices) == 1 else task_instruction
 
 
-def segment_trajectory(messages: list[dict], *, options: GuidelineRuntime | None = None) -> list[SubtaskSegment]:
+def segment_trajectory(
+    messages: list[dict], *, options: GuidelineRuntime | None = None, context_messages: list[dict] | None = None
+) -> list[SubtaskSegment]:
     """Segment a trajectory into logical subtasks with generalized descriptions.
 
     The returned start_step/end_step are 1-based indices into the filtered
-    reasoning+action steps_list from parse_openai_agents_trajectory(messages),
+    steps_list from parse_openai_agents_trajectory(messages, context_messages=...),
     NOT into raw messages. Callers must slice that same steps_list — slicing
     raw messages with these indices will misalign content.
 
@@ -85,9 +87,11 @@ def segment_trajectory(messages: list[dict], *, options: GuidelineRuntime | None
     # Import here to avoid circular import (guidelines.py imports this module)
     from altk_evolve.llm.guidelines.guidelines import parse_openai_agents_trajectory
 
-    # Same options as the caller's own parse: the step indices returned here are positions
-    # in that rendering, so a different window would move what they point at.
-    trajectory_data = parse_openai_agents_trajectory(messages, options=options)
+    # Same options and context_messages as the caller's own parse: the step indices returned
+    # here are positions in that rendering, so a different window would move what they point
+    # at. context_messages matters with trajectory_include_user_messages: when it supplies the
+    # task, the first user message in ``messages`` is rendered as a step, not taken as the task.
+    trajectory_data = parse_openai_agents_trajectory(messages, context_messages=context_messages, options=options)
 
     supported_params = get_supported_openai_params(
         model=options.guidelines_model,

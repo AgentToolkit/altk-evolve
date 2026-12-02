@@ -1991,7 +1991,7 @@ class TestSegmentationFlagFastPipeline(_SegmentationFixture):
         """Flag on: the fast pipeline segments too, and each call sees only its own steps."""
         mock_segment, prompts, results = self._run(monkeypatch, enabled=True)
 
-        mock_segment.assert_called_once_with(self.MESSAGES, options=GuidelineRuntime.from_settings())
+        mock_segment.assert_called_once_with(self.MESSAGES, options=GuidelineRuntime.from_settings(), context_messages=None)
         assert len(results) == 2
         assert [r.task_description for r in results] == [
             "Locate a configuration file on disk",

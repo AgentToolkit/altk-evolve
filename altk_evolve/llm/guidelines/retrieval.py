@@ -156,6 +156,26 @@ def select_guidelines(
     return GuidelineSelection(core=core, retrieved=retrieved)
 
 
+def render_guideline(entity: RecordedEntity, include_trigger: bool | None = None) -> str:
+    """The text the agent gets for one guideline.
+
+    With ``include_trigger`` (default: ``EVOLVE_RETRIEVAL_INCLUDE_TRIGGER``) a guideline that has a
+    trigger reads "[When: <trigger>] <content>", so the agent applies it only when the trigger
+    holds. Both texts are passed verbatim, in whatever language they were written; only the
+    "When:" label is fixed. Otherwise, and for any other entity type or a guideline without a
+    trigger, it is the content alone, exactly as before.
+    """
+    content = str(entity.content)
+    if include_trigger is None:
+        import altk_evolve.config.evolve
+
+        include_trigger = altk_evolve.config.evolve.evolve_config.retrieval_include_trigger
+    if not include_trigger or entity.type != "guideline":
+        return content
+    trigger = str((entity.metadata or {}).get("trigger") or "").strip()
+    return f"[When: {trigger}] {content}" if trigger else content
+
+
 def format_selection(selection: GuidelineSelection) -> str:
     """Render a selection as an injectable guidelines block (mirrors the retrieved-tips agent)."""
     lines = [
@@ -163,10 +183,10 @@ def format_selection(selection: GuidelineSelection) -> str:
         "",
     ]
     for entity in selection.core:
-        lines.append(f"- {entity.content}")
+        lines.append(f"- {render_guideline(entity)}")
     if selection.retrieved:
         lines.append("")
         lines.append("Additional task-specific guidelines retrieved from similar past tasks:")
         for entity in selection.retrieved:
-            lines.append(f"- {entity.content}")
+            lines.append(f"- {render_guideline(entity)}")
     return "\n".join(lines)

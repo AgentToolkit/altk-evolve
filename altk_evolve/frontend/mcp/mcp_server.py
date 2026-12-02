@@ -225,11 +225,13 @@ def get_entities_logic(
             limit=limit,
         )
 
+    from altk_evolve.llm.guidelines.retrieval import render_guideline
+
     header = f"# {entity_type.capitalize()}s for: {task}"
     response_lines = [f"{header}\n"]
 
     for i, entity in enumerate(private_results, 1):
-        response_lines.append(f"{i}. {entity.content}")
+        response_lines.append(f"{i}. {render_guideline(entity)}")
 
     if include_public:
         public_results = client.get_public_entities(
@@ -246,7 +248,7 @@ def get_entities_logic(
                 continue
             seen_public_ids.add(entity.id)
             owner = (entity.metadata or {}).get("owner_id", "unknown")
-            response_lines.append(f"{idx}. [public: {owner}] {entity.content}")
+            response_lines.append(f"{idx}. [public: {owner}] {render_guideline(entity)}")
             idx += 1
 
     return "\n".join(response_lines)
@@ -447,7 +449,7 @@ def get_guidelines_with_attribution(
     ``include_details`` adds ``guidelines``: each one's id, content, trigger and source_task_ids.
     """
     from altk_evolve.config.evolve import evolve_config
-    from altk_evolve.llm.guidelines.retrieval import format_selection
+    from altk_evolve.llm.guidelines.retrieval import format_selection, render_guideline
     from altk_evolve.schema.provenance import source_task_ids
 
     resolved_ns = _resolve_namespace(namespace_id)
@@ -479,7 +481,7 @@ def get_guidelines_with_attribution(
                 limit=10,
             )
         lines = [f"# Guidelines for: {task}\n"]
-        lines.extend(f"{index}. {entity.content}" for index, entity in enumerate(entities, 1))
+        lines.extend(f"{index}. {render_guideline(entity)}" for index, entity in enumerate(entities, 1))
         text = "\n".join(lines)
 
     logger.info(
