@@ -1,6 +1,7 @@
 from altk_evolve.telemetry import traced
 import json
 import os
+from copy import deepcopy
 
 from jinja2 import Template
 from altk_evolve.config.llm import LLMSettings, llm_settings
@@ -78,7 +79,28 @@ def _conflict_resolution_completion_options(settings: LLMSettings | None = None)
 
     if "response_format" in supported_params:
         options["response_format"] = {"type": "json_object"}
+
+    # An explicit budget replaces the provider's default, and the GPT-OSS one above: a reply
+    # covering many entities can need more than either (LiteLLM's Anthropic default of 4096
+    # cuts off a dozen guidelines).
+    if settings.conflict_resolution_max_tokens:
+        options["max_tokens"] = settings.conflict_resolution_max_tokens
     return options
+
+
+def _with_target_content(event: object, new_entities_by_id: dict, old_entities_by_id: dict) -> object:
+    """A compact NONE or DELETE decision with the content of the entity it targets filled in.
+
+    A compact reply leaves that content out: the decision keeps or removes the entity as it
+    is, so the model need not copy it back. Anything else, including a decision whose target
+    is unknown, is returned as is and validated as usual.
+    """
+    if not isinstance(event, dict) or event.get("content") is not None or event.get("event") not in ("NONE", "DELETE"):
+        return event
+    identifier = event.get("id")
+    in_incoming = event.get("event") == "NONE" and identifier in new_entities_by_id
+    target = (new_entities_by_id if in_incoming else old_entities_by_id).get(identifier)
+    return event if target is None else {**event, "content": deepcopy(target.content)}
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
@@ -125,6 +147,17 @@ def resolve_conflicts(
     settings: LLMSettings | None = None,
 ) -> list[EntityUpdate]:
     settings = settings or llm_settings
+    # One incoming entity and nothing stored to compare it with: the only answer is ADD.
+    lone_add = not old_entities and len(new_entities) == 1 and custom_update_entities_prompt is None
+    if settings.conflict_resolution_skip_llm_for_lone_add and lone_add:
+        (lone_entity,) = new_entities
+        return [
+            EntityUpdate(
+                id=lone_entity.id, type=lone_entity.type, content=deepcopy(lone_entity.content), event="ADD", metadata=lone_entity.metadata
+            )
+        ]
+
+    compact_response = settings.conflict_resolution_compact_response
     simplified_old_entities = SimpleEntity.from_recorded_entities(old_entities)
     simplified_new_entities = SimpleEntity.from_recorded_entities(new_entities)
     new_entities_by_id = {entity.id: entity for entity in new_entities}
@@ -142,7 +175,9 @@ def resolve_conflicts(
         entity.content = _apply_llm_pre_call(entity.content, settings.conflict_resolution_model)
     if custom_update_entities_prompt is not None:
         custom_update_entities_prompt = str(_apply_llm_pre_call(custom_update_entities_prompt, settings.conflict_resolution_model))
-    prompt = get_update_entities_messages(simplified_old_entities, simplified_new_entities, custom_update_entities_prompt)
+    prompt = get_update_entities_messages(
+        simplified_old_entities, simplified_new_entities, custom_update_entities_prompt, compact_response=compact_response
+    )
     llm_messages = [{"role": "user", "content": prompt}]
 
     llm_messages[-1]["content"] += (
@@ -151,6 +186,11 @@ def resolve_conflicts(
         "Use an empty list for unrelated old memories. Set supersedes=true only when a correction replaces old evidence; "
         "leave it false for additional supporting evidence. Do not invent IDs."
     )
+    if compact_response:
+        llm_messages[-1]["content"] += (
+            " Keep the response short: never include old_entity, and leave content out of NONE and DELETE decisions;"
+            " the entity they target is kept or removed as it is. ADD and UPDATE must include content."
+        )
 
     last_error: Exception | None = None
     for attempt in range(3):
@@ -184,7 +224,10 @@ def resolve_conflicts(
                         " fewer entities per request"
                     ) from decode_error
                 raise
-            entity_updates = [EntityUpdate.model_validate(event) for event in parsed["entities"]]
+            events = parsed["entities"]
+            if compact_response:
+                events = [_with_target_content(event, new_entities_by_id, old_entities_by_id) for event in events]
+            entity_updates = [EntityUpdate.model_validate(event) for event in events]
             for update in entity_updates:
                 if any(identifier not in new_entities_by_id for identifier in update.incoming_ids):
                     raise ValueError("Conflict decision references an unknown incoming ID")
@@ -245,6 +288,8 @@ def get_update_entities_messages(
     old_entities: list["SimpleEntity"],
     new_entities: list["SimpleEntity"],
     custom_update_entities_prompt: str | None = None,
+    *,
+    compact_response: bool = False,
 ) -> str:
     if custom_update_entities_prompt is None:
         prompt_file = Path(__file__).parent / "prompts/default_conflict_resolution.jinja2"
@@ -254,6 +299,7 @@ def get_update_entities_messages(
         "custom_update_entities_prompt": custom_update_entities_prompt,
         "old_entities": json.dumps([entity.model_dump(mode="json") for entity in old_entities], indent=4),
         "new_entities": json.dumps([entity.model_dump(mode="json") for entity in new_entities], indent=4),
+        "compact_response": compact_response,
     }
     prompt_file = Path(__file__).parent / "prompts/conflict_resolution.jinja2"
 

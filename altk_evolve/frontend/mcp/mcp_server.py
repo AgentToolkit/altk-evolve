@@ -1139,8 +1139,11 @@ def save_trajectory(
         user_id: Optional caller user ID. Attached as metadata to trajectory and guideline entities.
         namespace_id: Optional namespace override. Falls back to the configured default.
         session_id: Optional session/thread ID. Attached as metadata to trajectory and guideline entities.
-        tools: Optional JSON-encoded OpenAI tools schema. When provided, passed to the consistency
-            pipeline so tool-calling steps are named and resampled correctly (OpenAIAgent vs AnyAgent).
+        tools: Optional JSON-encoded list of the agent's tools (OpenAI tools schema, or flat
+            {"name", "description"} objects). When provided, passed to the consistency pipeline so
+            tool-calling steps are named and resampled correctly (OpenAIAgent vs AnyAgent), and,
+            with EVOLVE_GUIDELINES_INCLUDE_TOOLS on, listed in the standard generation prompt.
+            Absent or empty means no tools, and both pipelines run as without them.
     """
     from altk_evolve.config.guidelines import guidelines_settings
 
@@ -1166,9 +1169,8 @@ def save_trajectory(
 
     entities = []
     messages = json.loads(trajectory_data)
-    processing_trajectory = (
-        Trajectory(messages=messages, tools=json.loads(tools) if tools else None, trace_id=task_id) if processing_plan is not None else None
-    )
+    tools_schema = json.loads(tools) if tools else None
+    processing_trajectory = Trajectory(messages=messages, tools=tools_schema, trace_id=task_id) if processing_plan is not None else None
     trajectory_metadata_base: dict = {"task_id": task_id}
     if agent_id:
         trajectory_metadata_base["agent_id"] = agent_id
@@ -1230,7 +1232,7 @@ def save_trajectory(
 
     if guidelines_mode in ("standard", "all"):
         try:
-            regular_results = generate_guidelines(messages)
+            regular_results = generate_guidelines(messages, tools=tools_schema)
             guideline_entities += [
                 Entity(
                     type="guideline",
@@ -1260,7 +1262,7 @@ def save_trajectory(
             trajectory = {
                 "messages": messages,
                 "trace_id": task_id,
-                "tools": json.loads(tools) if tools else None,
+                "tools": tools_schema,
             }
             if guidelines_settings.consistency_method == "fast":
                 from altk_evolve.llm.guidelines.consistency_guidelines import generate_consistency_guidelines_fast

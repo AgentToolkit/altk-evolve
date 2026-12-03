@@ -11,7 +11,7 @@ Guidelines are short, actionable recommendations Evolve extracts from agent conv
 | `save_trajectory` MCP tool | Called directly by an MCP client (e.g. Claude Desktop, Claude Code) at the end of a conversation |
 | `evolve sync phoenix` CLI | Pulls previously-traced conversations out of Arize Phoenix in a batch — see [Phoenix Sync](phoenix-sync.md), which requires traces already flowing in via [Low-Code Tracing](low-code-tracing.md) |
 
-Both entry points funnel into the same underlying pipeline and respect the same `EVOLVE_GUIDELINES_MODE` setting below.
+Both entry points funnel into the same underlying pipeline and respect the same `EVOLVE_GUIDELINES_MODE` setting below. With `EVOLVE_GUIDELINES_INCLUDE_TOOLS` on, the tools passed with a trajectory, the same ones the consistency pipelines use, are also listed for the `standard` generator, so guidelines name only tools the agent has: see [Tools catalog](configuration.md#tools-catalog).
 
 ## Choosing a guideline generation mode
 

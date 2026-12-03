@@ -189,3 +189,95 @@ def test_a_fresh_observation_repairs_a_stored_future_time():
     incoming = Entity(type="fact", content="x", metadata={"user_id": "alice", "agent_id": "a", "thread_id": "one"})
     (source,) = attach_sources({}, old, [incoming], associated_at=OBSERVED)["sources"]
     assert (source["status"], source["associated_at"]) == ("supporting", OBSERVED.isoformat())
+
+
+# --- EVOLVE_CONFLICT_RESOLUTION_KEEP_SOURCE_TASKS -----------------------------------------------
+
+
+def _guideline(identifier, task, **metadata):
+    return RecordedEntity(
+        id=identifier,
+        type="guideline",
+        content=f"advice {identifier}",
+        created_at=OBSERVED,
+        metadata={"task_description": task, **metadata},
+    )
+
+
+def _merge(event, incoming, stored, keep_source_tasks=True, entity_type="guideline"):
+    decision = EntityUpdate(id=stored.id, type=entity_type, content="merged", event=event, incoming_ids=[entity.id for entity in incoming])
+    (change,) = reconcile_decisions(incoming, {stored.id: stored}, [decision], entity_type, OBSERVED, keep_source_tasks=keep_source_tasks)
+    return change.metadata
+
+
+@pytest.mark.parametrize("event", ["UPDATE", "NONE"])
+def test_a_merge_keeps_the_stored_and_every_incoming_task(event):
+    stored = _guideline("stored", "Drop an unused table")
+    incoming = [_guideline("one", "Truncate a log table"), _guideline("two", "Drop an unused table"), _guideline("three", "Add an index")]
+
+    metadata = _merge(event, incoming, stored)
+
+    assert metadata["source_tasks"] == ["Drop an unused table", "Truncate a log table", "Add an index"]
+
+
+@pytest.mark.parametrize("event", ["UPDATE", "NONE"])
+def test_a_single_contributor_no_longer_drops_the_stored_task(event):
+    stored = _guideline("stored", "Drop an unused table")
+
+    metadata = _merge(event, [_guideline("one", "Truncate a log table")], stored)
+
+    # The contributor's task_description still replaces the stored one, as before; the stored
+    # task survives in source_tasks, which retrieval and consolidation read.
+    assert metadata["task_description"] == "Truncate a log table"
+    assert metadata["source_tasks"] == ["Drop an unused table", "Truncate a log table"]
+
+
+def test_earlier_source_tasks_are_kept_first():
+    stored = _guideline("stored", "Drop an unused table", source_tasks=["Restore a backup", "Drop an unused table"])
+
+    metadata = _merge("UPDATE", [_guideline("one", "Truncate a log table", source_tasks=["Revoke a user's access"])], stored)
+
+    assert metadata["source_tasks"] == ["Restore a backup", "Drop an unused table", "Revoke a user's access", "Truncate a log table"]
+
+
+def test_one_task_writes_no_source_tasks():
+    metadata = _merge("UPDATE", [_guideline("one", "Drop an unused table")], _guideline("stored", "Drop an unused table"))
+
+    assert "source_tasks" not in metadata
+
+
+def test_off_the_metadata_is_written_as_before():
+    stored = _guideline("stored", "Drop an unused table")
+    incoming = [_guideline("one", "Truncate a log table")]
+
+    assert _merge("UPDATE", incoming, stored, keep_source_tasks=False) == {
+        key: value for key, value in _merge("UPDATE", incoming, stored).items() if key != "source_tasks"
+    }
+    assert "source_tasks" not in _merge("UPDATE", incoming, stored, keep_source_tasks=False)
+
+
+def test_other_entity_types_get_no_source_tasks():
+    stored = RecordedEntity(id="stored", type="fact", content="x", created_at=OBSERVED, metadata={"task_description": "a"})
+    incoming = [RecordedEntity(id="one", type="fact", content="y", created_at=OBSERVED, metadata={"task_description": "b"})]
+
+    assert "source_tasks" not in _merge("UPDATE", incoming, stored, entity_type="fact")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_backend_reads_the_setting(tmp_path, monkeypatch, enabled):
+    from altk_evolve.backend.filesystem import FilesystemEntityBackend
+    from altk_evolve.config.filesystem import FilesystemSettings
+
+    monkeypatch.setattr("altk_evolve.config.evolve.evolve_config.conflict_resolution_keep_source_tasks", enabled)
+    backend = FilesystemEntityBackend(FilesystemSettings(data_dir=str(tmp_path)))
+    backend.create_namespace("n")
+    backend.update_entities("n", [Entity(type="guideline", content="advice", metadata={"task_description": "Drop an unused table"})], False)
+
+    def merge(old, new, **kwargs):
+        return [EntityUpdate(id=old[0].id, type="guideline", content="advice", event="UPDATE", incoming_ids=[new[0].id])]
+
+    monkeypatch.setattr("altk_evolve.llm.conflict_resolution.conflict_resolution.resolve_conflicts", merge)
+    backend.update_entities("n", [Entity(type="guideline", content="advice", metadata={"task_description": "Truncate a log table"})])
+
+    (stored,) = backend.scan_entities("n")
+    assert stored.metadata.get("source_tasks") == (["Drop an unused table", "Truncate a log table"] if enabled else None)

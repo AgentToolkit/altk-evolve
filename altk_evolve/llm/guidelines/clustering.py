@@ -17,7 +17,7 @@ from altk_evolve.embeddings import EmbeddingModel, get_embedding_model
 from altk_evolve.config.evolve import evolve_config
 from altk_evolve.config.llm import llm_settings
 from altk_evolve.hooks.manager import dispatch_llm_pre_call
-from altk_evolve.schema.core import RecordedEntity
+from altk_evolve.schema.core import Entity, RecordedEntity
 from altk_evolve.schema.exceptions import EvolveException
 from altk_evolve.schema.guidelines import (
     DEFAULT_GUIDELINE_CATEGORY,
@@ -213,7 +213,7 @@ def stored_support(entity: RecordedEntity) -> int:
         return 1
 
 
-def stored_tasks(entity: RecordedEntity) -> list[str]:
+def stored_tasks(entity: Entity) -> list[str]:
     """A stored guideline's distinct source tasks: its ``source_tasks``, then its ``task_description``.
 
     Both are kept because a cross-task merge can later be given a new ``task_description``

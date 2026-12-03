@@ -930,7 +930,7 @@ class PhoenixSync:
         guidelines_mode = guidelines_settings.guidelines_mode
 
         if guidelines_mode in ("standard", "all"):
-            regular_results = generate_guidelines(trajectory["messages"])
+            regular_results = generate_guidelines(trajectory["messages"], tools=trajectory.get("tools"))
             _debug_dir = guidelines_settings.debug_dir
             if _debug_dir:
                 try:

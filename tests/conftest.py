@@ -79,6 +79,8 @@ def default_trajectory_window(monkeypatch):
     # Likewise EVOLVE_GUIDELINES_PROMPT and _PROMPTS_DIR: an exported choice would change every prompt.
     monkeypatch.setattr(evolve_config, "guidelines_prompt", "default")
     monkeypatch.setattr(evolve_config, "guidelines_prompts_dir", None)
+    # And EVOLVE_GUIDELINES_INCLUDE_TOOLS, which would add an Available Tools section.
+    monkeypatch.setattr(evolve_config, "guidelines_include_tools", False)
 
 
 def pytest_addoption(parser):

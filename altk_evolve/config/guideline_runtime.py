@@ -23,6 +23,8 @@ class GuidelineRuntime(BaseModel):
     # runtime for the consistency pipelines (or one built from the environment) never fails on
     # it. A processing profile checks it when published (GuidelineConfig).
     guidelines_prompt: str = "default"
+    # List the trajectory's tools in the standard generation prompt; see EvolveConfig.
+    guidelines_include_tools: bool = False
     analysis_config: dict[str, Any] | None = None
     # Caller-supplied extensions to the consistency-pipeline generator prompts (both
     # accurate and fast). Both default to no-op, so leaving them unset keeps the stock
@@ -66,4 +68,5 @@ class GuidelineRuntime(BaseModel):
             trajectory_max_step_chars=evolve_config.trajectory_max_step_chars,
             trajectory_tail_steps=evolve_config.trajectory_tail_steps,
             guidelines_prompt=evolve_config.guidelines_prompt,
+            guidelines_include_tools=evolve_config.guidelines_include_tools,
         )
