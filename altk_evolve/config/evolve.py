@@ -27,6 +27,11 @@ class EvolveConfig(BaseSettings):
     # Name of the prompt the standard guideline generator renders: one shipped with Evolve, or
     # one in guidelines_prompts_dir. See altk_evolve/config/guideline_prompts.py.
     guidelines_prompt: str = "default"
+    # List the tools passed with the trajectory (the same ones the consistency pipelines use:
+    # Trajectory.tools, save_trajectory's tools argument, the Phoenix span tool definitions)
+    # in the standard generation prompt. Off by default, so a run with it off is the baseline:
+    # the prompt is the same as before. A trajectory without tools is unaffected either way.
+    guidelines_include_tools: bool = False
     # A directory of the deployment's own prompts, <name>.jinja2, selectable by name alongside
     # the shipped ones. Set only from the environment, never by a processing profile.
     guidelines_prompts_dir: Path | None = None
@@ -69,6 +74,12 @@ class EvolveConfig(BaseSettings):
     retrieval_near_core_thresh: float = Field(default=0.75, ge=0.0, le=1.0)
     retrieval_dedup_thresh: float = Field(default=0.90, ge=0.0, le=1.0)
     evidence_filter: Literal["all", "success", "failure"] = "all"
+    # When conflict resolution UPDATEs a stored guideline, or reaffirms it (NONE), with incoming
+    # guidelines learned on other tasks, record every task in metadata.source_tasks. Otherwise
+    # the stored guideline keeps one task_description (the incoming one when a single guideline
+    # contributes), and retrieval by source task no longer finds it for its earlier tasks.
+    # Off by default: the metadata is written as before.
+    conflict_resolution_keep_source_tasks: bool = False
 
     @field_validator("guidelines_prompts_dir", mode="before")
     @classmethod

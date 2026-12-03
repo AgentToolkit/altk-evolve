@@ -18,7 +18,11 @@ Use this history to interpret the new steps below, not as additional steps to le
 {{supporting_context}}
 {% endif %}{% if rules_section %}
 {{rules_section}}{% endif %}
-
+{% if tools_catalog %}
+# Available Tools
+The agent had these tools. A guideline that recommends a tool must name one from this list, exactly as written here. It may recommend a tool the agent did not use when the trajectory shows that tool would have helped. Do not recommend a tool only because it is listed: name a tool only when the lesson needs it.
+{{tools_catalog}}
+{% endif %}
 # Agent Trajectory
 {{trajectory_summary}}
 

@@ -21,10 +21,12 @@ You must return your response in the following JSON structure only:
         {
             "id" : "<ID of the entity>",                # Use existing ID for updates/deletes, or new ID for additions
             "type": "<Type of the entity",              # Type of the entity
-            "content" : "<Content of the entity>",      # Content of the entity
+{% if compact_response %}            "content" : "<Content of the entity>",      # Only if the event is "ADD" or "UPDATE"
+            "event" : "<Operation to be performed>"     # Must be "ADD", "UPDATE", "DELETE", or "NONE"
+{% else %}            "content" : "<Content of the entity>",      # Content of the entity
             "event" : "<Operation to be performed>",    # Must be "ADD", "UPDATE", "DELETE", or "NONE"
             "old_entity" : "<Old entity content>"       # Required only if the event is "UPDATE"
-        },
+{% endif %}        },
         ...
     ]
 }

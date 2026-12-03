@@ -33,6 +33,13 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("entities-db")
 
 
+def _keep_source_tasks() -> bool:
+    # Looked up at call time: tests and callers replace the config object.
+    import altk_evolve.config.evolve
+
+    return altk_evolve.config.evolve.evolve_config.conflict_resolution_keep_source_tasks
+
+
 class ConcurrentEntityUpdate(EvolveException):
     """A specific merge/delete target changed after preparation; nothing was committed."""
 
@@ -334,7 +341,9 @@ class BaseEntityBackend(ABC):
                 if conflict_settings is None
                 else resolve_conflicts(model_candidates, group, settings=conflict_settings)
             )
-            changes.extend(reconcile_decisions(group, candidates, decisions, entity_type, observed_at))
+            changes.extend(
+                reconcile_decisions(group, candidates, decisions, entity_type, observed_at, keep_source_tasks=_keep_source_tasks())
+            )
             stored.update(candidates)
         return changes, stored
 

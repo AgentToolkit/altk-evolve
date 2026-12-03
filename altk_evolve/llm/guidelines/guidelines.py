@@ -41,6 +41,54 @@ _MAX_FAILED_CHECKS = 10
 _MAX_CHECK_CHARS = 500
 _MAX_DETAIL_CHARS = 2500
 
+# Bounds on the tools catalog rendered into the prompt: one line per tool, the whole list
+# cut at a line boundary once it exceeds the budget.
+_MAX_TOOL_DESCRIPTION_CHARS = 200
+_MAX_TOOLS_CATALOG_CHARS = 3000
+
+
+def _tool_name_and_description(tool: object) -> tuple[str, str] | None:
+    """Name and description of one tool, in the OpenAI shape or a flat ``{"name", ...}`` one."""
+    if not isinstance(tool, dict):
+        return None
+    function = tool.get("function")
+    spec: dict = function if isinstance(function, dict) else tool
+    name = spec.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    description = spec.get("description")
+    return name.strip(), description if isinstance(description, str) else ""
+
+
+def render_tools_catalog(tools: list[dict] | None) -> str:
+    """The tools the agent had, one ``- name: first line of description`` per tool.
+
+    Only the first line of a description is kept, and it is cut at
+    ``_MAX_TOOL_DESCRIPTION_CHARS``: the generator needs to know which tools exist and roughly
+    what each does, not their parameters. A catalog longer than ``_MAX_TOOLS_CATALOG_CHARS``
+    ends with a line saying how many tools were left out. Tools without a name are skipped,
+    and a repeated name is listed once. Returns "" when there is no tool to list.
+    """
+    unique: dict[str, str] = {}
+    for tool in tools or []:
+        entry = _tool_name_and_description(tool)
+        if entry is not None:
+            unique.setdefault(*entry)
+    lines: list[str] = []
+    used = 0
+    for index, (name, description) in enumerate(unique.items()):
+        first_line = next((line.strip() for line in description.splitlines() if line.strip()), "")
+        if len(first_line) > _MAX_TOOL_DESCRIPTION_CHARS:
+            first_line = first_line[:_MAX_TOOL_DESCRIPTION_CHARS].rstrip() + "..."
+        line = f"- {name}: {first_line}" if first_line else f"- {name}"
+        if lines and used + len(line) + 1 > _MAX_TOOLS_CATALOG_CHARS:
+            lines.append(f"- ... and {len(unique) - index} more")
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
 # Matches one escape at a time: group 1 is a complete, valid JSON escape (\u only counts
 # when four hex digits follow, so LaTeX like \underbrace is repaired rather than left as
 # an invalid \u that fails to parse either way); group 2 is any other escaped character,
@@ -386,6 +434,7 @@ def _generate_guidelines_for_segment(
     rules: str | None = None,
     outcome: "TrajectoryOutcome | None" = None,
     segmented: bool = False,
+    tools_catalog: str = "",
 ) -> GuidelineGenerationResult:
     """Generate guidelines for a single trajectory slice (full or subtask).
 
@@ -416,6 +465,7 @@ def _generate_guidelines_for_segment(
         num_steps=num_steps,
         trajectory_summary=trajectory_slice,
         constrained_decoding_supported=constrained_decoding_supported,
+        tools_catalog=tools_catalog,
         **outcome_context,
     )
 
@@ -464,6 +514,7 @@ def generate_guidelines(
     context_messages: list[dict] | None = None,
     rules: str | None = None,
     outcome: "TrajectoryOutcome | None" = None,
+    tools: list[dict] | None = None,
 ) -> list[GuidelineGenerationResult]:
     """Generate guidelines from a trajectory, optionally segmented into subtasks.
 
@@ -491,6 +542,11 @@ def generate_guidelines(
     follow (for example a domain policy). When given, it is rendered in its own prompt
     section, whole and untruncated, and every guideline must stay consistent with it;
     without it the prompt is unchanged.
+
+    ``tools`` is the agent's tools schema (OpenAI format), as the consistency pipelines take
+    it from ``trajectory["tools"]``. With ``options.guidelines_include_tools`` on, their names
+    and one-line descriptions are rendered in the prompt so guidelines name only tools the
+    agent has. With the setting off, or ``tools`` empty or absent, the prompt is unchanged.
 
     Returns a list with one GuidelineGenerationResult per subtask (or one for the full
     trajectory when segmentation is disabled, the rendered trajectory has fewer than
@@ -531,6 +587,7 @@ def generate_guidelines(
             logger.warning(f"Trajectory segmentation failed, falling back to full trajectory: {e}")
             subtasks = []
 
+    tools_catalog = render_tools_catalog(tools) if options.guidelines_include_tools else ""
     valid_slices = subtask_slices(subtasks, trajectory_data)
     if len(valid_slices) >= 2:
         return [
@@ -544,6 +601,7 @@ def generate_guidelines(
                 rules=rules,
                 outcome=outcome,
                 segmented=True,
+                tools_catalog=tools_catalog,
             )
             for subtask, slice_steps, real_steps in valid_slices
         ]
@@ -560,5 +618,6 @@ def generate_guidelines(
             supporting_context=render_supporting_context(context_messages),
             rules=rules,
             outcome=outcome,
+            tools_catalog=tools_catalog,
         )
     ]

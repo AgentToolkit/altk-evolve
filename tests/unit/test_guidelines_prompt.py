@@ -88,12 +88,18 @@ PREVIOUS_DEFAULT = Path(__file__).parents[1] / "data" / "generate_guidelines-773
 _COMMENT = re.compile(r"\{#-.*?-#\}", re.DOTALL)
 
 
+_TOOLS_SECTION = re.compile(r"\{% if tools_catalog %\}\n# Available Tools\n.*?\{% endif %\}", re.DOTALL)
+
+
 def test_the_default_prompt_is_the_previous_template_plus_its_description():
     text = (SHIPPED_PROMPTS_DIR / "default.jinja2").read_text(encoding="utf-8")
     comment = _COMMENT.match(text)
 
     assert comment is not None
-    assert text[comment.end() :] == "\n" + PREVIOUS_DEFAULT.read_text(encoding="utf-8")
+    # The tools section was added since, and renders nothing unless a tools catalog is passed.
+    body, tools_sections = _TOOLS_SECTION.subn("", text[comment.end() :])
+    assert tools_sections == 1
+    assert body == "\n" + PREVIOUS_DEFAULT.read_text(encoding="utf-8")
 
 
 def _render_inputs():

@@ -47,6 +47,7 @@ TEMPLATE_VARIABLES = frozenset(
         "omitted_checks",
         "detail",
         "segmented",
+        "tools_catalog",
     }
 )
 

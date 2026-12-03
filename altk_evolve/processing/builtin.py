@@ -45,6 +45,7 @@ class GuidelineConfig(GuidelineRuntime):
     trajectory_max_step_chars: int = Field(default_factory=lambda: _evolve_config().trajectory_max_step_chars, ge=1)
     trajectory_tail_steps: int = Field(default_factory=lambda: _evolve_config().trajectory_tail_steps, ge=0)
     guidelines_prompt: str = Field(default_factory=lambda: _evolve_config().guidelines_prompt)
+    guidelines_include_tools: bool = Field(default_factory=lambda: _evolve_config().guidelines_include_tools)
 
     # Keys added since GuidelineProcessor version "1" was first published, mapped to the
     # behaviour of a revision stored without them, so ProcessingManager.resolve() can still
@@ -62,6 +63,8 @@ class GuidelineConfig(GuidelineRuntime):
         # manifest would produce — else the identity check at the end of resolve() fails.
         "extra_instructions": [],
         "guidelines_prompt": "default",
+        # Off: a revision stored before it existed was generated without the tools.
+        "guidelines_include_tools": False,
     }
 
     @model_validator(mode="after")
@@ -165,6 +168,8 @@ class GuidelineProcessor:
                         options=options,
                         outcome=trajectory.outcome,
                         rules=trajectory.rules,
+                        # Passed only when used, so with the setting off the call is unchanged.
+                        **({"tools": trajectory.tools} if options.guidelines_include_tools else {}),
                     ),
                 )
             )

@@ -32,13 +32,38 @@ def new_memory_metadata(
     return result
 
 
+def merged_source_tasks(old: RecordedEntity, contributors: list[Entity]) -> list[str]:
+    """The distinct tasks of a stored guideline and the incoming guidelines merged into it.
+
+    The stored guideline's own tasks come first (its ``source_tasks``, then its
+    ``task_description``), followed by each contributor's, in order.
+    """
+    from altk_evolve.llm.guidelines.clustering import stored_tasks
+
+    return list(dict.fromkeys(task for entity in (old, *contributors) for task in stored_tasks(entity)))
+
+
 def existing_memory_metadata(
-    decision: EntityUpdate, old: RecordedEntity, contributors: list[Entity], unmatched_sources: bool, observed_at: datetime
+    decision: EntityUpdate,
+    old: RecordedEntity,
+    contributors: list[Entity],
+    unmatched_sources: bool,
+    observed_at: datetime,
+    *,
+    keep_source_tasks: bool = False,
 ) -> dict:
-    """Preserve stored identity/holds while combining evidence and content revisions."""
+    """Preserve stored identity/holds while combining evidence and content revisions.
+
+    With ``keep_source_tasks``, a guideline that now covers more than one task records all of
+    them in ``source_tasks``. Without it, a single contributor's ``task_description`` replaces
+    the stored one, so retrieval by source task loses the stored guideline's earlier tasks.
+    """
     metadata = {**old.metadata, **decision.metadata}
+    tasks = merged_source_tasks(old, contributors) if keep_source_tasks and old.type == "guideline" else []
     if len(contributors) == 1:
         metadata.update(contributors[0].metadata)
+    if len(tasks) > 1:
+        metadata["source_tasks"] = tasks
     if "generation_method" in old.metadata:
         metadata["generation_method"] = old.metadata["generation_method"]
     for key in ("user_id", "owner_id", "agent_id", "visibility"):
@@ -62,8 +87,13 @@ def reconcile_decisions(
     decisions: list[EntityUpdate],
     entity_type: str,
     observed_at: datetime,
+    *,
+    keep_source_tasks: bool = False,
 ) -> list[EntityUpdate]:
-    """Validate model references and return changes with authoritative provenance."""
+    """Validate model references and return changes with authoritative provenance.
+
+    ``keep_source_tasks`` is passed to ``existing_memory_metadata``.
+    """
     incoming_by_id = {entity.id: entity for entity in incoming}
     associated = {identifier for decision in decisions for identifier in decision.incoming_ids}
     associated.update(
@@ -91,7 +121,9 @@ def reconcile_decisions(
                 raise EvolveException("Conflict resolution returned an out-of-scope entity ID")
             old = candidates[decision.id]
             contributors = [incoming_by_id[identifier] for identifier in dict.fromkeys(decision.incoming_ids)]
-            change.metadata = existing_memory_metadata(decision, old, list(contributors), unmatched_sources, observed_at)
+            change.metadata = existing_memory_metadata(
+                decision, old, list(contributors), unmatched_sources, observed_at, keep_source_tasks=keep_source_tasks
+            )
             if decision.event == "NONE":
                 change.content = deepcopy(old.content)
         changes.append(change)

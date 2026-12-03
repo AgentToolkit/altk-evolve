@@ -41,6 +41,21 @@ class LLMSettings(BaseSettings):
     allow_dynamic_categories: bool = False
     confirm_new_categories: bool = False
     custom_llm_provider: str | None = Field(default_factory=_default_custom_provider)
+    # Conflict resolution switches. All off by default, which keeps the previous behaviour.
+    #   conflict_resolution_max_tokens         - completion budget for the conflict-resolution
+    #                                            reply. 0 (default) sends none, so the provider's
+    #                                            own default applies (GPT-OSS on Groq keeps its
+    #                                            bounded budget). Raise it when replies covering
+    #                                            many entities are cut off (finish_reason=length).
+    #   conflict_resolution_compact_response   - ask for a shorter reply: no old_entity, and no
+    #                                            content for NONE and DELETE (filled in from the
+    #                                            entity they target). Fewer output tokens, so
+    #                                            fewer truncated replies.
+    #   conflict_resolution_skip_llm_for_lone_add - add a single incoming entity with nothing similar
+    #                                            stored without calling the LLM.
+    conflict_resolution_max_tokens: int = Field(default=0, ge=0)
+    conflict_resolution_compact_response: bool = False
+    conflict_resolution_skip_llm_for_lone_add: bool = False
 
 
 # to reload settings call llm_settings.__init__()

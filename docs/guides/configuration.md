@@ -52,6 +52,7 @@ All configuration variables are prefixed with `EVOLVE_`.
 | `EVOLVE_TRAJECTORY_MAX_STEPS` | Most trajectory steps rendered into a generation prompt (`standard` and `fast` consistency; not `accurate`) — see [Trajectory limits](#trajectory-limits) | `50` |
 | `EVOLVE_TRAJECTORY_MAX_STEP_CHARS` | Characters kept per step before truncation | `2000` |
 | `EVOLVE_GUIDELINES_PROMPT` | Name of the prompt the standard guideline generator uses — see [Guideline prompt](#guideline-prompt) | `default` |
+| `EVOLVE_GUIDELINES_INCLUDE_TOOLS` | List the tools passed with the trajectory (the same ones the consistency pipelines use) in the `standard` prompt, so guidelines name only tools that exist, including one the agent did not use. Off is the baseline: the prompt is unchanged — see [Tools catalog](#tools-catalog) | `false` |
 | `EVOLVE_GUIDELINES_PROMPTS_DIR` | A directory of your own prompts, `<name>.jinja2`, selectable by name alongside the shipped ones | unset |
 | `EVOLVE_TRAJECTORY_TAIL_STEPS` | How much of the step budget is reserved for the **end** of a long run. `0` truncates head-only, as before — see [Trajectory limits](#trajectory-limits) | `0` |
 | `EVOLVE_CONSOLIDATION_MODE` | How consolidation merges a cluster: `none` (skip), `lossless` (merge only equivalent advice) or `lossy` (merge more aggressively) — see [Guideline consolidation](#guideline-consolidation) | `lossless` |
@@ -61,6 +62,10 @@ All configuration variables are prefixed with `EVOLVE_`.
 | `EVOLVE_CONSOLIDATION_MAX_ROUNDS` | Re-cluster and merge up to this many times; stops early once a round merges nothing | `1` |
 | `EVOLVE_GUIDELINES_MODEL` | Model for guideline generation only | `EVOLVE_MODEL_NAME` -> `gpt-4o` |
 | `EVOLVE_CONFLICT_RESOLUTION_MODEL` | Model for conflict resolution only | `EVOLVE_MODEL_NAME` -> `gpt-4o` |
+| `EVOLVE_CONFLICT_RESOLUTION_MAX_TOKENS` | Completion budget for a conflict-resolution reply. `0` sends none, so the provider default applies (LiteLLM's Anthropic default of 4,096 can cut off a reply covering a dozen or more guidelines); GPT-OSS on Groq keeps its own budget unless this is set — see [Conflict resolution settings](#conflict-resolution-settings) | `0` |
+| `EVOLVE_CONFLICT_RESOLUTION_SKIP_LLM_FOR_LONE_ADD` | Add a single new entity with nothing similar stored without calling the LLM | `false` |
+| `EVOLVE_CONFLICT_RESOLUTION_COMPACT_RESPONSE` | Ask conflict resolution for a shorter reply: no `old_entity`, and no `content` for NONE and DELETE (taken from the entity they target) — see [Conflict resolution settings](#conflict-resolution-settings) | `false` |
+| `EVOLVE_CONFLICT_RESOLUTION_KEEP_SOURCE_TASKS` | When conflict resolution updates or reaffirms a stored guideline with guidelines learned on other tasks, keep every task in `metadata.source_tasks`, so retrieval by source task still finds it for each — see [Conflict resolution settings](#conflict-resolution-settings) | `false` |
 | `EVOLVE_FACT_EXTRACTION_MODEL` | Model for fact extraction only | `EVOLVE_MODEL_NAME` -> `gpt-4o` |
 | `EVOLVE_MODEL_NAME` | Global fallback model for all Evolve LLM calls | `gpt-4o` |
 | `EVOLVE_CUSTOM_LLM_PROVIDER` | LiteLLM provider (use `openai` for OpenAI-compatible endpoints). Defaults to `openai` whenever `OPENAI_API_KEY` or `OPENAI_BASE_URL` is set, even if you never set this variable yourself — see the [consistency guide](guidelines.md#choosing-a-consistency-method) for a case where that implicit default causes misrouting | `openai` if `OPENAI_API_KEY`/`OPENAI_BASE_URL` is set, else `None` |
@@ -173,6 +178,7 @@ template is Jinja2 and receives these variables:
 | `omitted_checks` | How many failed checks were left out of `failed_checks` |
 | `detail` | The evaluation's free-text detail, truncated to 2,500 characters |
 | `segmented` | Whether the steps are one subtask of a longer trajectory |
+| `tools_catalog` | The agent's tools, one `- name: description` line each. Empty when `EVOLVE_GUIDELINES_INCLUDE_TOOLS` is off or no tools were passed with the trajectory |
 
 A template that uses any other variable is rejected when it is selected, rather than rendering
 the variable as empty. A template must also be self-contained: one that includes, imports or
@@ -185,6 +191,46 @@ prompt is used.
 
 A leading Jinja comment is the description `evolve prompts list` shows. Write it as
 `{#- ... -#}`, so that it adds no blank line to the prompt.
+
+### Tools catalog
+
+Without a list of the agent's tools, the `standard` generator knows only the tools the
+trajectory shows being called. A guideline can then recommend a tool by a name the agent
+does not have ("look the refund up in the refunds API"), and it cannot recommend a tool the
+agent had but never used, which is often the lesson of a failed run.
+
+With `EVOLVE_GUIDELINES_INCLUDE_TOOLS=true`, a trajectory passed with tools gets an
+**Available Tools** section in the prompt,
+before the trajectory: one `- name: description` line per tool, using only the first line of
+each description, cut at 200 characters. Parameters are left out. The whole list is capped at
+about 3,000 characters, cut at a line boundary and ended with `- ... and N more`. Tools
+without a name are skipped, and a repeated name is listed once. The section tells the model
+that a guideline recommending a tool must name one from the list, exactly as written, and that
+it may recommend a tool the agent did not use when the trajectory shows it would have helped,
+but must not recommend a tool only because it is listed.
+
+The tools are the same ones the consistency pipelines take, from the same place. When they are
+absent or empty there is no section, as with the setting off. With the setting off the prompt
+is the same as before, so a run with it off is the baseline to compare a run with it on
+against:
+
+| Entry point | Where the tools come from |
+|---|---|
+| Processing profiles (`evolve.guidelines`) | `Trajectory.tools` |
+| MCP `save_trajectory` | its optional `tools` argument (a JSON-encoded tools schema) |
+| `evolve sync phoenix` | the tool definitions on the trace's LLM spans |
+
+The tools schema is OpenAI-shaped (`{"type": "function", "function": {"name": ..., "description": ...}}`);
+flat `{"name": ..., "description": ...}` objects are also listed. Only names and descriptions
+are used.
+
+Both shipped prompts render the section. A prompt of your own can use it through the
+`tools_catalog` variable (see [Writing a prompt](#writing-a-prompt)), which is empty when the
+setting is off or no tools were passed. The consistency pipelines do not depend on the setting.
+
+A processing profile can set it per profile, as `guidelines_include_tools` in the
+`evolve.guidelines` processor's config, in the same way as `guidelines_prompt` above. A
+revision stored before the setting existed replays with it off.
 
 ### Trajectory segmentation
 
@@ -269,6 +315,9 @@ description, because keeping one would tie it to that task alone. It records eve
 task in `source_tasks` instead (carried through later merges), and with the default
 `EVOLVE_RETRIEVAL_SIMILARITY_KEY=source_task` retrieval scores it by the source task that
 best matches the current one, so it stays retrievable for each task it was learned on.
+Conflict resolution keeps the tasks of the guidelines it merges the same way only with
+`EVOLVE_CONFLICT_RESOLUTION_KEEP_SOURCE_TASKS` on; see
+[Conflict resolution settings](#conflict-resolution-settings).
 
 **Large clusters.** Clustering is transitive: if A is similar to B and B to C, all three
 join, even when A and C are not similar. On a large namespace, and especially with
@@ -310,6 +359,29 @@ Redactors leave well-formed entries alone and treat any other value under the ke
 text. Consolidation reads at most 10,000 guidelines and logs a warning when it hits that
 limit. Past it, a merged guideline can fall outside the read while its held original does
 not, and the original is then merged again.
+
+### Conflict resolution settings
+
+Conflict resolution reconciles incoming entities with the stored ones that are similar to them
+before writing. The model decides for each one whether to ADD, UPDATE, DELETE or leave it
+alone (NONE). The settings below are all off by default, which keeps the earlier behaviour. They are read
+from the environment on every call, and a processing profile does not record them, so
+revisions stored earlier still replay as they ran.
+
+| Variable | What it changes |
+|---|---|
+| `EVOLVE_CONFLICT_RESOLUTION_MAX_TOKENS` | The completion budget for the reply. `0` (default) sends none, so the provider's default applies. Set, it also replaces the budget Evolve sends for GPT-OSS on Groq. Raise it when a reply covering many entities is cut off: the error then says `finish_reason=length` |
+| `EVOLVE_CONFLICT_RESOLUTION_SKIP_LLM_FOR_LONE_ADD` | A single new entity with nothing similar stored is added without calling the LLM |
+| `EVOLVE_CONFLICT_RESOLUTION_COMPACT_RESPONSE` | The model is asked to leave out `old_entity` and the `content` of NONE and DELETE decisions. These decisions keep or remove the entity as it is, so Evolve fills in its content. ADD and UPDATE must still include `content`. Fewer output tokens, so fewer replies cut off |
+| `EVOLVE_CONFLICT_RESOLUTION_KEEP_SOURCE_TASKS` | When an UPDATE or NONE merges guidelines learned on other tasks into a stored guideline, `metadata.source_tasks` records every task: the stored guideline's own (`source_tasks`, then `task_description`), then each contributor's. Otherwise a single contributor's `task_description` replaces the stored one, and retrieval by source task no longer finds the guideline for its earlier tasks. Only guidelines are affected, and nothing is written when all the tasks are the same |
+
+```bash
+export EVOLVE_CONFLICT_RESOLUTION_MAX_TOKENS=16000
+export EVOLVE_CONFLICT_RESOLUTION_COMPACT_RESPONSE=true
+export EVOLVE_CONFLICT_RESOLUTION_KEEP_SOURCE_TASKS=true
+```
+
+`tests/llm/test_conflict_resolution_flags_eval.py` checks these settings on a real model.
 
 ### Milvus Backend Settings
 
