@@ -1,3 +1,5 @@
+from altk_evolve.db.postgres_schema import schema_initialization
+
 from altk_evolve.telemetry import operation as telemetry_operation
 import datetime
 import json
@@ -220,7 +222,7 @@ class PostgresEntityBackend(BaseEntityBackend):
 
     def _ensure_pgvector_extension(self):
         """Ensure the pgvector extension is installed."""
-        with self.conn.cursor() as cur:
+        with schema_initialization(self.conn), self.conn.cursor() as cur:
             cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
             cur.execute(
                 "CREATE TABLE IF NOT EXISTS processing_checkpoints ("
@@ -279,7 +281,7 @@ class PostgresEntityBackend(BaseEntityBackend):
     def _create_namespace_with_metadata(self, namespace_id: str, *, indexes: bool = True) -> Namespace:
         table = self._table_name(namespace_id)
 
-        with self.conn.cursor() as cur:
+        with schema_initialization(self.conn), self.conn.cursor() as cur:
             cur.execute(
                 sql.SQL(
                     """
