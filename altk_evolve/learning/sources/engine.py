@@ -27,9 +27,10 @@ def timestamp(value):
 
 
 class SourceIngestor:
-    def __init__(self, source, store, learning_service, client, *, deletion_confirmer=None):
+    def __init__(self, source, store, learning_service, client, *, deletion_confirmer=None, correction_handler=None):
         self.source, self.store, self.learning_service, self.client = source, store, learning_service, client
         self.deletion_confirmer = deletion_confirmer
+        self.correction_handler = correction_handler
         self.store.register(source.config.source_id, source.config.fingerprint)
         self.source.source_store = store
         self.source.deletion_lookup = store.deletion
@@ -64,7 +65,16 @@ class SourceIngestor:
         if not ready:
             return 0
         outcome = self.source.outcome(observation)
-        if not self.store.observe_root(config.source_id, binding.scope, observation, events, outcome):
+        plan = self.store.plan_observation(config.source_id, binding.scope, observation, events, outcome)
+        if self.correction_handler is not None and plan["invalidated_digests"]:
+
+            def on_change(conn):
+                self.store.observe_root(config.source_id, binding.scope, observation, events, outcome, conn=conn, plan=plan)
+
+            self.correction_handler(
+                binding.scope, config.source_id, conversation, observation["id"], plan["invalidated_digests"], on_change
+            )
+        elif not self.store.observe_root(config.source_id, binding.scope, observation, events, outcome):
             raise SourceUnavailable("stale_source_revision")
         known = self.store.hashes(config.source_id, binding.scope, conversation)
         accepted = 0
@@ -108,6 +118,10 @@ class SourceIngestor:
                     batch=TrajectoryBatch(source=config.source_id, conversation_id=conversation, batch_id=batch_id, revision=revision),
                 ),
             )
+            # Register accepted-input evidence ranges as well as verified ranges,
+            # so later corrections can purge/fence still-queued old input.
+            if not self.store.observe_root(config.source_id, binding.scope, observation, events, outcome, submission.evidence):
+                raise SourceUnavailable("stale_source_revision")
             # No source checkpoint is advanced before this durable acceptance.
             receipt = self.learning_service.submit(binding.scope, submission, client=self.client)
             hashes = {e.id: event_hash(e, outcome, context) for e in unit}
@@ -116,6 +130,34 @@ class SourceIngestor:
             previous = unit
             accepted += 1
         return accepted
+
+    def retry_corrections(self):
+        if self.correction_handler is None:
+            return
+        scopes = {b.scope.key: b.scope for b in self.source.config.bindings}
+        for pending in self.store.pending_corrections(self.source.config.source_id):
+            scope = scopes.get(pending["scope_key"])
+            if scope is None:
+                raise LearningForbidden("Pending correction scope is no longer mapped")
+
+            def on_change(conn, pending=pending, scope=scope):
+                self.store.acknowledge_corrections(
+                    conn,
+                    self.source.config.source_id,
+                    scope,
+                    pending["observation_id"],
+                    {"version": pending["version"], "digest": pending["digest"]},
+                    pending["invalidated_digests"],
+                )
+
+            self.correction_handler(
+                scope,
+                self.source.config.source_id,
+                pending["conversation_id"],
+                pending["observation_id"],
+                pending["invalidated_digests"],
+                on_change,
+            )
 
     def run_once(self, worker_id):
         config = self.source.config
@@ -136,6 +178,7 @@ class SourceIngestor:
         thread.start()
         count, error = 0, None
         try:
+            self.retry_corrections()
             self.source.retry_deletions(confirmer=self.deletion_confirmer)
             now = datetime.now(timezone.utc)
             for identity in self.store.watches(config.source_id, limit=config.watch_limit):

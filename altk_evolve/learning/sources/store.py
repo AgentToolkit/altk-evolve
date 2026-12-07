@@ -56,6 +56,10 @@ class PostgresSourceStore:
                 source_id TEXT NOT NULL REFERENCES evolve_sources(source_id),scope_key TEXT NOT NULL,
                 observation_id TEXT NOT NULL,range_key TEXT NOT NULL,event_ids JSONB NOT NULL,digest TEXT,
                 PRIMARY KEY(source_id,scope_key,observation_id,range_key))""")
+            conn.execute("ALTER TABLE evolve_source_roots ADD COLUMN IF NOT EXISTS conversation_id TEXT")
+            conn.execute("""CREATE TABLE IF NOT EXISTS evolve_source_corrections (
+                source_id TEXT NOT NULL REFERENCES evolve_sources(source_id),scope_key TEXT NOT NULL,
+                observation_id TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(source_id,scope_key,observation_id,digest))""")
 
     @staticmethod
     def range_key(reference):
@@ -63,33 +67,101 @@ class PostgresSourceStore:
 
         return hashlib.sha256(canonical(sorted(reference.event_ids + reference.context_event_ids)).encode()).hexdigest()
 
-    def observe_root(self, source_id, scope, observation, events, outcome, reference=None):
-        """Fence known revisions without retaining message bodies. Older reads lose."""
+    @staticmethod
+    def _root_state(conn, identity):
+        row = conn.execute(
+            "SELECT version,digest FROM evolve_source_roots WHERE source_id=%s AND scope_key=%s AND observation_id=%s", identity
+        ).fetchone()
+        return row if row is None or isinstance(row, dict) else dict(zip(("version", "digest"), row))
+
+    def plan_observation(self, source_id, scope, observation, events, outcome):
+        from altk_evolve.learning.evidence import snapshot_digest
+
+        identity = (source_id, scope.key, observation["id"])
+        with self.transaction() as conn:
+            expected = self._root_state(conn, identity)
+            invalidated = {
+                r["digest"]
+                for r in conn.execute(
+                    "SELECT digest FROM evolve_source_corrections WHERE source_id=%s AND scope_key=%s AND observation_id=%s", identity
+                ).fetchall()
+            }
+            for row in conn.execute(
+                "SELECT event_ids,digest FROM evolve_source_ranges WHERE source_id=%s AND scope_key=%s AND observation_id=%s", identity
+            ).fetchall():
+                ids = set(row["event_ids"])
+                selected = [e for e in events if e.id in ids]
+                current = snapshot_digest(selected, outcome) if {e.id for e in selected} == ids else None
+                if row["digest"] is not None and current != row["digest"]:
+                    invalidated.add(row["digest"])
+            return {"expected": expected, "invalidated_digests": sorted(invalidated)}
+
+    def acknowledge_corrections(self, conn, source_id, scope, observation_id, expected, handled):
+        identity = (source_id, scope.key, observation_id)
+        conn.execute("SELECT 1 FROM evolve_sources WHERE source_id=%s FOR UPDATE", (source_id,))
+        if self._root_state(conn, identity) != expected:
+            raise LearningConflict("Source changed during correction withdrawal; retry")
+        for digest in handled:
+            conn.execute(
+                "DELETE FROM evolve_source_corrections WHERE source_id=%s AND scope_key=%s AND observation_id=%s AND digest=%s",
+                (*identity, digest),
+            )
+
+    def pending_corrections(self, source_id):
+        with self.transaction() as conn:
+            return conn.execute(
+                """SELECT r.scope_key,r.observation_id,r.conversation_id,r.version,r.digest,
+                array_agg(c.digest) AS invalidated_digests FROM evolve_source_roots r
+                JOIN evolve_source_corrections c USING(source_id,scope_key,observation_id)
+                WHERE r.source_id=%s GROUP BY r.scope_key,r.observation_id,r.conversation_id,r.version,r.digest
+                ORDER BY r.observation_id LIMIT 100""",
+                (source_id,),
+            ).fetchall()
+
+    def observe_root(self, source_id, scope, observation, events, outcome, reference=None, *, conn=None, plan=None):
+        """SQL-only with caller conn; source fence and serving correction can commit together."""
+        from contextlib import nullcontext
         from altk_evolve.learning.evidence import snapshot_digest
 
         version = str(observation.get("updatedAt") or observation.get("createdAt") or "")
         digest = snapshot_digest(events, outcome)
         identity = (source_id, scope.key, observation["id"])
-        with self.transaction() as conn:
-            conn.execute("SELECT 1 FROM evolve_sources WHERE source_id=%s FOR UPDATE", (source_id,))
-            old = conn.execute(
-                "SELECT version,digest FROM evolve_source_roots WHERE source_id=%s AND scope_key=%s AND observation_id=%s", identity
-            ).fetchone()
-            if old and (old["version"] > version or (reference is not None and old["version"] == version and old["digest"] != digest)):
+        with nullcontext(conn) if conn is not None else self.transaction() as active:
+            active.execute("SELECT 1 FROM evolve_sources WHERE source_id=%s FOR UPDATE", (source_id,))
+            if active.execute(
+                "SELECT 1 FROM evolve_source_deletions WHERE source_id=%s AND scope_key=%s AND observation_id=%s", identity
+            ).fetchone():
+                if plan is not None:
+                    raise LearningConflict("Source deleted during correction withdrawal")
                 return False
-            conn.execute(
-                """INSERT INTO evolve_source_roots VALUES(%s,%s,%s,%s,%s)
-                ON CONFLICT(source_id,scope_key,observation_id) DO UPDATE SET version=excluded.version,digest=excluded.digest""",
-                (*identity, version, digest),
+            old = self._root_state(active, identity)
+            if plan is not None and old != plan["expected"]:
+                raise LearningConflict("Source changed during correction withdrawal; retry")
+            if old and (old["version"] > version or (reference is not None and old["version"] == version and old["digest"] != digest)):
+                if plan is not None:
+                    raise LearningConflict("Source correction plan is stale")
+                return False
+            active.execute(
+                """INSERT INTO evolve_source_roots
+                (source_id,scope_key,observation_id,version,digest,conversation_id) VALUES(%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(source_id,scope_key,observation_id) DO UPDATE SET version=excluded.version,
+                digest=excluded.digest,conversation_id=excluded.conversation_id""",
+                (*identity, version, digest, observation.get("sessionId")),
             )
-            ranges = conn.execute(
-                "SELECT range_key,event_ids FROM evolve_source_ranges WHERE source_id=%s AND scope_key=%s AND observation_id=%s", identity
+            rows = active.execute(
+                "SELECT range_key,event_ids,digest FROM evolve_source_ranges WHERE source_id=%s AND scope_key=%s AND observation_id=%s",
+                identity,
             ).fetchall()
-            for row in ranges:
+            for raw in rows:
+                row = raw if isinstance(raw, dict) else dict(zip(("range_key", "event_ids", "digest"), raw))
                 ids = set(row["event_ids"])
                 selected = [e for e in events if e.id in ids]
                 current = snapshot_digest(selected, outcome) if {e.id for e in selected} == ids else None
-                conn.execute(
+                if row["digest"] is not None and current != row["digest"]:
+                    active.execute(
+                        "INSERT INTO evolve_source_corrections VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING", (*identity, row["digest"])
+                    )
+                active.execute(
                     "UPDATE evolve_source_ranges SET digest=%s WHERE source_id=%s AND scope_key=%s AND observation_id=%s AND range_key=%s",
                     (current, *identity, row["range_key"]),
                 )
@@ -97,10 +169,14 @@ class PostgresSourceStore:
                 ids = set(reference.event_ids + reference.context_event_ids)
                 selected = [e for e in events if e.id in ids]
                 current = snapshot_digest(selected, outcome) if {e.id for e in selected} == ids else None
-                conn.execute(
+                active.execute(
                     """INSERT INTO evolve_source_ranges VALUES(%s,%s,%s,%s,%s::jsonb,%s)
                     ON CONFLICT(source_id,scope_key,observation_id,range_key) DO UPDATE SET digest=excluded.digest""",
                     (*identity, self.range_key(reference), canonical(sorted(ids)), current),
+                )
+            if plan is not None:
+                self.acknowledge_corrections(
+                    active, source_id, scope, observation["id"], {"version": version, "digest": digest}, plan["invalidated_digests"]
                 )
             return True
 
@@ -140,6 +216,10 @@ class PostgresSourceStore:
         with self.transaction() as conn:
             conn.execute("SELECT 1 FROM evolve_sources WHERE source_id=%s FOR UPDATE", (operation["source_id"],))
             for root in operation["roots"]:
+                conn.execute(
+                    "DELETE FROM evolve_source_corrections WHERE source_id=%s AND scope_key=%s AND observation_id=%s",
+                    (operation["source_id"], operation["scope_key"], root["id"]),
+                )
                 conn.execute(
                     """INSERT INTO evolve_source_deletions VALUES(%s,%s,%s,%s,%s)
                     ON CONFLICT(source_id,scope_key,observation_id) DO UPDATE SET receipt_id=excluded.receipt_id""",
@@ -183,6 +263,10 @@ class PostgresSourceStore:
         if not receipt_id.strip() or len(receipt_id) > 256:
             raise ValueError("Authoritative deletion receipt ID is required")
         conn.execute("SELECT 1 FROM evolve_sources WHERE source_id=%s FOR UPDATE", (source_id,))
+        conn.execute(
+            "DELETE FROM evolve_source_corrections WHERE source_id=%s AND scope_key=%s AND observation_id=%s",
+            (source_id, scope.key, observation_id),
+        )
         conn.execute(
             """INSERT INTO evolve_source_deletions VALUES(%s,%s,%s,%s,%s)
             ON CONFLICT(source_id,scope_key,observation_id) DO UPDATE SET

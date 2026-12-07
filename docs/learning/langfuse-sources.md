@@ -138,3 +138,28 @@ multiple physical rows before background merges and can briefly lag IO reads;
 exact-ID reads follow pagination and select the latest consistent revision.
 The test waits for observable source updates rather than assuming linearizable
 read-after-write behavior. Keep the config file private and outside git.
+
+## Immediate known-correction withdrawal
+
+Serving hosts must supply `SourceIngestor(..., correction_handler=callback)`.
+The callback receives `(scope, source_id, conversation_id, source_ref,
+invalidated_digests, on_change)` and calls
+`EvidenceService.confirm_correction(..., invalidated_digests=invalidated_digests,
+client=exclusive_worker_client, on_change=on_change)`. Old exact-range digests
+identify the affected supports and queued input; unrelated appended context does
+not invalidate unchanged evidence ranges. The source SQL callback checks the
+expected prior root version/digest, records the new range fence and acknowledges
+pending invalidations inside the same namespace transaction as serving-state
+withdrawal. Corrected evidence may contain counterevidence, so alternate verified
+support does not automatically keep the aggregate serving before reassessment.
+Model reassessment remains outside that transaction.
+
+Admission registers evidence ranges before durable acceptance, including ranges
+whose candidates have not yet been verified. This lets the correction transition
+purge and fence old queued input. Evidence readback that discovers a correction
+persists the old digest in a content-free pending table. The ingestion worker
+retries those correction callbacks before making source network calls, including
+after a crash or during a later outage. A failed namespace commit leaves the
+invalidation pending. Confirmed deletion supersedes pending corrections. Clients
+without this callback retain SQL publication fencing but must not advertise
+immediate serving withdrawal; periodic revalidation alone is insufficient.
