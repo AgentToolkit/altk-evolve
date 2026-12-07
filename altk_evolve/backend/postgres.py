@@ -16,7 +16,7 @@ from altk_evolve.embeddings import EmbeddingModel, get_embedding_model
 
 from altk_evolve.backend.base import BaseEntityBackend, BaseSettings
 from altk_evolve.config.postgres import PostgresDBSettings, postgres_db_settings
-from altk_evolve.db.sqlite_manager import SQLiteManager
+from altk_evolve.db.namespace_store import NamespaceStore, SQLiteNamespaceStore, NamespaceMetadataMigrationRequired
 from altk_evolve.schema.core import Namespace, RecordedEntity
 from altk_evolve.schema.exceptions import EvolveException, NamespaceNotFoundException
 from altk_evolve.utils.utils import deserialize_content, serialize_content
@@ -51,12 +51,14 @@ class PostgresEntityBackend(BaseEntityBackend):
     _schema_filter_fields = {"id", "type", "content", "created_at"}
     _metadata_filter_prefix = "metadata."
 
-    def __init__(self, config: BaseSettings | None = None):
+    def __init__(self, config: BaseSettings | None = None, *, namespace_store: NamespaceStore | None = None):
         super().__init__(config)
         self._settings = config if isinstance(config, type(postgres_db_settings)) else postgres_db_settings
         self._transaction_connection: ContextVar[psycopg.Connection | None] = ContextVar("postgres_transaction", default=None)
         self._prepared_embeddings: ContextVar[dict | None] = ContextVar("postgres_prepared_embeddings", default=None)
         self.conn = self._connect_target_db()
+        self._explicit_namespace_store = namespace_store is not None
+        self.namespace_store = namespace_store if namespace_store is not None else SQLiteNamespaceStore()
         try:
             self._ensure_pgvector_extension()
             register_vector(self.conn)
@@ -258,6 +260,23 @@ class PostgresEntityBackend(BaseEntityBackend):
         if self._transaction_connection.get() is not None:
             raise EvolveException("Cannot create a namespace inside an entity transaction")
         namespace_id = namespace_id or "ns_" + str(uuid.uuid4()).replace("-", "_")
+        if not self._explicit_namespace_store:
+            return self._create_namespace_with_metadata(namespace_id)
+        # Serialize lifecycle DDL across replicas. This lock does not serialize
+        # ordinary requests or replace entity transaction concurrency controls.
+        with self._connect(self._settings.dbname) as guard:
+            guard.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", ("evolve.namespace:" + namespace_id,))
+            if self._table_exists(namespace_id) and self.namespace_store.get_namespace(namespace_id) is None:
+                raise NamespaceMetadataMigrationRequired(
+                    "Existing entity namespace has no record in the selected metadata store; explicit import is required"
+                )
+            namespace = self._create_namespace_with_metadata(namespace_id, indexes=False)
+        # CONCURRENTLY waits for old snapshots: never run it while holding a
+        # lifecycle lock that another SQL statement is waiting to acquire.
+        self.create_search_indexes(namespace_id)
+        return namespace
+
+    def _create_namespace_with_metadata(self, namespace_id: str, *, indexes: bool = True) -> Namespace:
         table = self._table_name(namespace_id)
 
         with self.conn.cursor() as cur:
@@ -276,9 +295,9 @@ class PostgresEntityBackend(BaseEntityBackend):
                 ).format(table=sql.Identifier(table), dim=sql.Literal(self.embedding_dim))
             )
 
-        self.create_search_indexes(namespace_id)
-        with SQLiteManager() as db_manager:
-            return db_manager.create_namespace(namespace_id)
+        if indexes:
+            self.create_search_indexes(namespace_id)
+        return self.namespace_store.create_namespace(namespace_id)
 
     def create_search_indexes(self, namespace_id: str, *, approximate: bool = False) -> None:
         """Add indexes without changing stored data or blocking ordinary writes.
@@ -318,51 +337,55 @@ class PostgresEntityBackend(BaseEntityBackend):
 
     def validate_namespace(self, namespace_id: str) -> None:
         self._validate_namespace(namespace_id)
-        with SQLiteManager() as db_manager:
-            if db_manager.get_namespace(namespace_id) is None:
-                raise NamespaceNotFoundException(f"Namespace {namespace_id} not found")
+        if self.namespace_store.get_namespace(namespace_id) is None:
+            raise NamespaceNotFoundException(f"Namespace {namespace_id} not found")
 
     def get_namespace_details(self, namespace_id: str) -> Namespace:
         self._validate_namespace(namespace_id)
         table = self._table_name(namespace_id)
 
-        with SQLiteManager() as db_manager:
-            namespace = db_manager.get_namespace(namespace_id)
-            if namespace is None:
-                raise NamespaceNotFoundException(f"Namespace {namespace_id} not found")
+        namespace = self.namespace_store.get_namespace(namespace_id)
+        if namespace is None:
+            raise NamespaceNotFoundException(f"Namespace {namespace_id} not found")
 
-            with self.conn.cursor() as cur:
-                cur.execute(sql.SQL("SELECT COUNT(*) FROM {table}").format(table=sql.Identifier(table)))
-                row = cur.fetchone()
-                namespace.num_entities = row[0] if row else 0
-            return namespace
+        with self.conn.cursor() as cur:
+            cur.execute(sql.SQL("SELECT COUNT(*) FROM {table}").format(table=sql.Identifier(table)))
+            row = cur.fetchone()
+            namespace.num_entities = row[0] if row else 0
+        return namespace
 
     def search_namespaces(self, limit: int = 10) -> list[Namespace]:
-        with SQLiteManager() as db_manager:
-            namespaces = []
-            for namespace in db_manager.search_namespaces(limit):
-                table = self._table_name(namespace.id)
-                if self._table_exists(namespace.id):
-                    with self.conn.cursor() as cur:
-                        cur.execute(sql.SQL("SELECT COUNT(*) FROM {table}").format(table=sql.Identifier(table)))
-                        row = cur.fetchone()
-                        namespace.num_entities = row[0] if row else 0
-                else:
-                    namespace.num_entities = 0
-                namespaces.append(namespace)
-            return namespaces
+        namespaces = []
+        for namespace in self.namespace_store.search_namespaces(limit):
+            table = self._table_name(namespace.id)
+            if self._table_exists(namespace.id):
+                with self.conn.cursor() as cur:
+                    cur.execute(sql.SQL("SELECT COUNT(*) FROM {table}").format(table=sql.Identifier(table)))
+                    row = cur.fetchone()
+                    namespace.num_entities = row[0] if row else 0
+            else:
+                namespace.num_entities = 0
+            namespaces.append(namespace)
+        return namespaces
 
     def _delete_namespace_impl(self, namespace_id: str):
         """Delete a namespace and its table."""
         if self._transaction_connection.get() is not None:
             raise EvolveException("Cannot delete a namespace inside an entity transaction")
+        if self._explicit_namespace_store:
+            with self._connect(self._settings.dbname) as guard:
+                guard.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", ("evolve.namespace:" + namespace_id,))
+                self._delete_namespace_with_metadata(namespace_id)
+        else:
+            self._delete_namespace_with_metadata(namespace_id)
+
+    def _delete_namespace_with_metadata(self, namespace_id: str) -> None:
         table = self._table_name(namespace_id)
         with self.conn.transaction(), self.conn.cursor() as cur:
             cur.execute(sql.SQL("DROP TABLE IF EXISTS {table}").format(table=sql.Identifier(table)))
             cur.execute("DELETE FROM processing_checkpoints WHERE namespace_id=%s", (namespace_id,))
 
-        with SQLiteManager() as db_manager:
-            db_manager.delete_namespace(namespace_id)
+        self.namespace_store.delete_namespace(namespace_id)
 
     # ── update_entities hooks ────────────────────────────────────────
 

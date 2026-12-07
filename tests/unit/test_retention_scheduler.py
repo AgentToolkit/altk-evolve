@@ -287,3 +287,55 @@ def test_service_runtime_can_be_disabled(client, monkeypatch):
     monkeypatch.setattr(RetentionScheduler, "__init__", unexpected)
     with retention_runtime(client):
         pass
+
+
+def test_service_poll_surfaces_worker_infrastructure_failure(client, monkeypatch):
+    from unittest.mock import Mock
+
+    scheduler = RetentionScheduler(client)
+    scheduler.store = Mock()
+    scheduler.store.queued.return_value = [{"namespace_id": "a", "job_id": "job"}]
+    monkeypatch.setattr(scheduler, "dispatch", lambda: [])
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("claim storage unavailable")
+
+    monkeypatch.setattr(scheduler, "execute", broken)
+    polled = Mock()
+    with pytest.raises(RuntimeError, match="claim storage unavailable"):
+        scheduler.run(poll_seconds=0.001, on_poll=polled)
+    polled.assert_called()
+
+
+def test_service_poll_callback_follows_successful_dispatch(client, monkeypatch):
+    import threading
+    from unittest.mock import Mock
+
+    scheduler = RetentionScheduler(client)
+    scheduler.store = Mock()
+    scheduler.store.queued.return_value = []
+    dispatch = Mock()
+    monkeypatch.setattr(scheduler, "dispatch", dispatch)
+    stop = threading.Event()
+
+    def observed():
+        dispatch.assert_called_once()
+        stop.set()
+
+    scheduler.run(stop=stop, on_poll=observed)
+
+
+def test_service_stop_cancels_claim_before_retention_execution(client):
+    import threading
+    from unittest.mock import Mock
+
+    scheduler = RetentionScheduler(client)
+    scheduler.store = Mock()
+    job = {"namespace_id": "a", "job_id": "job", "definition": definition().model_dump()}
+    scheduler.store.claim.return_value = job
+    scheduler.client = Mock()
+    stop = threading.Event()
+    stop.set()
+    scheduler.execute(job, stop=stop)
+    scheduler.client.retention.assert_not_called()
+    scheduler.store.finish.assert_called_once_with("a", "job", scheduler.worker_id, "cancelled")
