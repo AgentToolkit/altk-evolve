@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from altk_evolve.db.postgres_schema import schema_initialization
+
 import json
 import sqlite3
 from pathlib import Path
@@ -96,7 +98,7 @@ class PostgresProfileRepository:
 
     def __init__(self, connect: Callable[[], "psycopg.Connection"]):
         self._connect = connect
-        with self._connect() as connection, connection.transaction():
+        with self._connect() as connection, schema_initialization(connection):
             # CREATE TABLE IF NOT EXISTS alone can race on PostgreSQL's catalogs.
             connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("evolve.processing_profiles.schema",))
             connection.execute(
