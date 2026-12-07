@@ -17,6 +17,7 @@ def _initialize(dsn, barrier, outcomes):
     from altk_evolve.learning.evidence import SourceRegistry
     from altk_evolve.learning.verification import EvidenceService
     from altk_evolve.learning.history import ManagedHistoryService
+    from altk_evolve.learning.sources.store import PostgresSourceStore
     from altk_evolve.processing.repository import PostgresProfileRepository
 
     try:
@@ -31,6 +32,7 @@ def _initialize(dsn, barrier, outcomes):
         store = PostgresLearningStore(lambda: psycopg.connect(dsn))
         evidence = EvidenceService(store, SourceRegistry(), None)
         ManagedHistoryService(store, None, evidence)
+        PostgresSourceStore(lambda: psycopg.connect(dsn))
         outcomes.put(None)
     except Exception as exc:
         outcomes.put(type(exc).__name__)  # Never expose connection credentials.
@@ -78,6 +80,8 @@ def test_concurrent_fresh_schema_initializers():
                 "evolve_learning_jobs",
                 "evolve_evidence_checks",
                 "evolve_managed_history",
+                "evolve_sources",
+                "evolve_source_corrections",
             ):
                 assert conn.execute("SELECT to_regclass(%s)", (name,)).fetchone()[0] == name
             assert (
