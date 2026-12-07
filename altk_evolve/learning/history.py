@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from altk_evolve.db.postgres_schema import schema_initialization
+
 from datetime import UTC, datetime
 
 from altk_evolve.learning.evidence import SourceEvent, SourceSnapshot
@@ -11,7 +13,7 @@ from altk_evolve.learning.models import EvidenceReference, LearningNotFound, Lea
 class ManagedHistoryService:
     def __init__(self, store, learning, evidence, *, source_id="managed"):
         self.store, self.learning, self.evidence, self.source_id = store, learning, evidence, source_id
-        with store.transaction() as conn:
+        with store.transaction() as conn, schema_initialization(conn):
             conn.execute("""CREATE TABLE IF NOT EXISTS evolve_managed_history (
                 scope_key TEXT NOT NULL, conversation_id TEXT NOT NULL, batch_id TEXT NOT NULL,
                 revision TEXT NOT NULL, snapshot JSONB, deleted BOOLEAN NOT NULL DEFAULT FALSE,

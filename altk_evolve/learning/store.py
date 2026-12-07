@@ -4,6 +4,8 @@ Input is NOT application-encrypted. Deployments must explicitly provide database
 volume and backup protection; TTL purge does not erase historic backups or WAL.
 """
 
+from altk_evolve.db.postgres_schema import schema_initialization
+
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Callable, Any, cast
@@ -27,7 +29,7 @@ class Claim:
 class PostgresLearningStore:
     def __init__(self, connect: Callable[[], Any]):
         self.connect = connect
-        with self.transaction() as conn:
+        with self.transaction() as conn, schema_initialization(conn):
             conn.execute("SELECT pg_advisory_xact_lock(hashtext('evolve.learning.schema.v1'))")
             conn.execute("""CREATE TABLE IF NOT EXISTS evolve_learning_jobs (
                 job_id TEXT PRIMARY KEY, scope_key TEXT NOT NULL, scope_json JSONB NOT NULL,

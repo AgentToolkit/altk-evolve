@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from altk_evolve.db.postgres_schema import schema_initialization
+
 from datetime import UTC, datetime
 import hashlib
 from typing import Literal, Protocol
@@ -198,7 +200,7 @@ class EvidenceService:
     def __init__(self, store, registry: SourceRegistry, judge: SupportJudge, *, reconciler=None):
         self.store, self.registry, self.judge = store, registry, judge
         self.reconciler = reconciler
-        with store.transaction() as conn:
+        with store.transaction() as conn, schema_initialization(conn):
             conn.execute("""CREATE TABLE IF NOT EXISTS evolve_evidence_checks (
                 job_id TEXT PRIMARY KEY REFERENCES evolve_learning_jobs(job_id),
                 next_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
