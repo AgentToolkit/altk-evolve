@@ -129,3 +129,47 @@ def test_model_judge_requests_json_and_retries_malformed_shape(monkeypatch):
     assert not ModelSupportJudge("test-model").assess(claim="unsupported", entity_type="fact", snapshot=snapshot).supported
     assert completion.call_count == 2
     assert completion.call_args.kwargs["response_format"] == {"type": "json_object"}
+    assert completion.call_args.kwargs["temperature"] == 0
+    assert "assistant-only quotes are invalid" in completion.call_args.kwargs["messages"][0]["content"]
+
+
+def test_inferred_lesson_requires_outcome_and_independent_tool_quote():
+    from unittest.mock import Mock
+    from altk_evolve.learning.evidence import SourceEvent, SourceSnapshot
+    from altk_evolve.learning.verification import EvidenceService, EvidenceSupport, SupportDecision, EvidenceQuote
+    from altk_evolve.processing.models import TrajectoryOutcome
+
+    snapshot = SourceSnapshot(
+        status="available",
+        source_id="source",
+        conversation_id="conversation",
+        revision="1",
+        events=[
+            SourceEvent(id="tool", message={"role": "tool", "content": "Lookup failed: upstream_timeout"}),
+            SourceEvent(id="answer", message={"role": "assistant", "content": "Delivery remains unconfirmed."}),
+        ],
+        outcome=TrajectoryOutcome(success=False),
+    )
+    reference = EvidenceReference(
+        source_id="source",
+        conversation_id="conversation",
+        event_ids=["tool", "answer"],
+        source_ref="root",
+        source_revision="1",
+        content_digest=snapshot.content_digest,
+    )
+    evidence = object.__new__(EvidenceService)
+    evidence.judge = Mock()
+    evidence.judge.assess.return_value = SupportDecision(
+        supported=True, classification="inferred", quotes=[EvidenceQuote(event_id="tool", quote="Lookup failed: upstream_timeout")]
+    )
+    entity = Entity(type="guideline", content="When a delivery lookup times out, report delivery as unconfirmed.")
+    support = EvidenceSupport(reference=reference, state="pending")
+    assert evidence._assess(None, entity, support, snapshot=snapshot).state == "verified"
+    without_outcome = snapshot.model_copy(update={"outcome": None})
+    unknown_support = support.model_copy(
+        update={"reference": reference.model_copy(update={"content_digest": without_outcome.content_digest})}
+    )
+    assert evidence._assess(None, entity, unknown_support, snapshot=without_outcome).state == "unsupported"
+    evidence.judge.assess.return_value.quotes = [EvidenceQuote(event_id="answer", quote="Delivery remains unconfirmed.")]
+    assert evidence._assess(None, entity, support, snapshot=snapshot).state == "unsupported"
