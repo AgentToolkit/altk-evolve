@@ -100,9 +100,10 @@ already committed processor contributions.
 
 ## Pending evidence and serving
 
-This slice records lineage and stages candidate memories. It does **not** verify
-that a source passage supports a generated claim. New outputs have
-`metadata.learning.verification="pending"`, and receipts report
+The learning worker records lineage and stages candidate memories. It does **not** itself verify
+that a source passage supports a generated claim. The optional [evidence service](evidence-history.md)
+performs independent current-source and semantic verification before publication. New outputs have
+`metadata.learning.verification="pending"`, and receipts initially report
 `result_status="pending_evidence"`. `succeeded` means processing completed, not that
 a memory became authoritative.
 
@@ -112,9 +113,8 @@ backend `search_entities` excludes learning records unless verification is expli
 `verified`; native MCP reads using that method inherit the guard. Administrative
 `scan_entities` retains access for authorized review. Legacy records lacking learning
 metadata keep their previous behavior; that is compatibility, not a provenance
-assurance. A separate authorized evidence-validation/publication workflow must validate
-support, preserve lineage and reconcile candidates. Manually flipping metadata is not
-that workflow. Source corrections/deletion and outage freshness remain separate work.
+assurance. The authorized evidence service validates support, preserves lineage and consolidates candidates. Manually flipping metadata is not
+that workflow. Its source correction/deletion and outage behavior are documented in the evidence/history guide.
 
 ## Input lifecycle and encryption limitation
 

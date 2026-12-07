@@ -77,3 +77,16 @@ def test_mcp_transport_accepts_namespace_and_enforces_user_scope(client):
                 assert json.loads(result.content[0].text)["matched_count"] == count
 
     asyncio.run(exercise())
+
+
+def test_fact_recall_reports_retrieved_ids_without_claiming_model_use(client):
+    server.store_user_facts("alice", "A preference", namespace_id="instance-a", enable_conflict_resolution=False)
+    result = json.loads(server.retrieve_user_facts("alice", namespace_id="instance-a"))
+    records = client.backend.scan_entities("instance-a")
+    assert result["entity_ids"] == [record.id for record in records]
+    from altk_evolve.schema.core import content_revision
+
+    assert result["entity_revisions"] == {record.id: content_revision(record) for record in records}
+    assert result["attribution"] == "retrieved"
+    missing = json.loads(server.retrieve_user_facts("alice", namespace_id="missing"))
+    assert missing["entity_ids"] == [] and missing["entity_revisions"] == {}

@@ -35,3 +35,14 @@ class RecordedEntity(Entity):
 
     id: str = Field(description="The unique ID of an entity.")
     created_at: datetime = Field(description="The date and time the entity was created.")
+
+
+def content_revision(entity: Entity) -> str:
+    """Stable attribution revision of type/content, independent of access metadata."""
+    import hashlib
+    import json
+
+    value = json.dumps(
+        {"type": entity.type, "content": entity.content}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+    return "sha256:" + hashlib.sha256(value.encode()).hexdigest()

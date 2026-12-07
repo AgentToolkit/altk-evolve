@@ -20,9 +20,10 @@ class ProcessorRegistry:
     def discover(cls, *, include_builtins: bool = True, installed: bool = True):
         registry = cls()
         if include_builtins:
-            from altk_evolve.processing.builtin import GuidelineProcessor
+            from altk_evolve.processing.builtin import GuidelineProcessor, FactProcessor
 
             registry.register(GuidelineProcessor)
+            registry.register(FactProcessor)
         if installed:
             for entry in entry_points(group="altk_evolve.processors"):
                 if entry.name in registry._entries or entry.name in registry._processors:
