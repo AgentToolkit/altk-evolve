@@ -482,3 +482,80 @@ def test_known_correction_fences_delayed_verifier(pg_store):
     # A delayed source read cannot roll the known revision backward.
     stale = observation()
     assert not pg_store.observe_root("synthetic", scope, stale, root_events(stale), None, ref)
+
+
+@pytest.mark.e2e
+def test_correction_callback_precedes_acceptance_and_is_atomic(pg_store):
+    adapter = source()
+    calls = []
+
+    class Queue:
+        def submit(self, scope, submission, client):
+            calls.append("accepted")
+            return SimpleNamespace(job_id=submission.submission_id)
+
+    def correction(scope, source_id, conversation, reference, digests, on_change):
+        calls.append("withdrawn")
+        assert digests
+        # Domain service owns withdrawal; this verifies its SQL callback shares
+        # one transaction and supports normal tuple-row entity connections.
+        with pg_store.connect() as conn:
+            with conn.transaction():
+                on_change(conn)
+
+    engine = SourceIngestor(adapter, pg_store, Queue(), object(), correction_handler=correction)
+    claim = pg_store.claim("synthetic", "worker", 60)
+    row = observation()
+    now = datetime.now(timezone.utc)
+    assert engine._observation(claim, row, now) == 1
+    row["updatedAt"] = "2026-01-01T00:03:00Z"
+    row["output"]["messages"][-1]["content"] = "corrected"
+    assert engine._observation(claim, row, now) == 1
+    assert calls == ["accepted", "withdrawn", "accepted"]
+    assert pg_store.pending_corrections("synthetic") == []
+
+
+@pytest.mark.e2e
+def test_pending_known_correction_survives_callback_failure_and_outage(pg_store):
+    row = observation()
+    adapter = source(row)
+    engine = SourceIngestor(adapter, pg_store, object(), object())
+    scope = adapter.config.bindings[0].scope
+    events = root_events(row)
+    ref = EvidenceReference(
+        source_id="synthetic",
+        conversation_id="session",
+        event_ids=[e.id for e in events],
+        source_revision=snapshot_digest(events),
+        content_digest=snapshot_digest(events),
+        source_ref="root",
+    )
+    assert adapter.fetch(scope, ref).status == "available"
+    row["updatedAt"] = "2026-01-01T00:03:00Z"
+    row["output"]["messages"][-1]["content"] = "corrected"
+    assert adapter.fetch(scope, ref).content_digest != ref.content_digest
+    assert pg_store.pending_corrections("synthetic")[0]["invalidated_digests"] == [ref.content_digest]
+
+    def fail(scope, source_id, conversation, reference, digests, on_change):
+        with pg_store.connect() as conn:
+            with conn.transaction():
+                on_change(conn)
+                raise RuntimeError("crash before namespace commit")
+
+    engine.correction_handler = fail
+    with pytest.raises(RuntimeError):
+        engine.retry_corrections()
+    assert pg_store.pending_corrections("synthetic")
+    adapter.observation = lambda identity: (_ for _ in ()).throw(RuntimeError("source offline"))
+    handled = []
+
+    def recover(scope, source_id, conversation, reference, digests, on_change):
+        with pg_store.connect() as conn:
+            with conn.transaction():
+                on_change(conn)
+        handled.extend(digests)
+
+    engine.correction_handler = recover
+    engine.retry_corrections()
+    assert handled == [ref.content_digest]
+    assert pg_store.pending_corrections("synthetic") == []
