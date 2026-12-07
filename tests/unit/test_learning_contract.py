@@ -41,3 +41,91 @@ def test_learning_candidates_are_not_serving(verification):
     assert BaseEntityBackend._learning_is_serving(
         Entity(type="fact", content="verified", metadata={"learning": {"verification": "verified"}})
     )
+
+
+def test_fact_processor_reuses_native_extractor_only_for_new_messages(monkeypatch):
+    from altk_evolve.processing.builtin import FactProcessor, FactConfig
+    from altk_evolve.processing.models import Trajectory, ProcessorContext
+    from unittest.mock import Mock
+
+    extract = Mock(return_value=["User prefers concise answers"])
+    monkeypatch.setattr("altk_evolve.llm.fact_extraction.fact_extraction.extract_facts_from_messages", extract)
+    trajectory = Trajectory(
+        messages=[{"role": "user", "content": "Be concise"}], context_messages=[{"role": "user", "content": "old context"}]
+    )
+    result = FactProcessor.from_config(FactConfig()).process(trajectory, context=ProcessorContext("test"))
+    extract.assert_called_once_with(
+        trajectory.messages, use_categorization=False, model=FactConfig().model, custom_llm_provider=FactConfig().custom_llm_provider
+    )
+    assert result.entities[0].type == "fact" and not result.enable_conflict_resolution
+
+
+def test_source_digest_tracks_exact_range_and_explicit_outcome():
+    from altk_evolve.learning.evidence import SourceEvent, snapshot_digest
+    from altk_evolve.processing.models import TrajectoryOutcome
+
+    events = [SourceEvent(id="event", message={"role": "user", "content": "claim"})]
+    original = snapshot_digest(events)
+    assert original == snapshot_digest(events)
+    assert original != snapshot_digest(events, TrajectoryOutcome(success=False))
+    events[0].message["content"] = "corrected"
+    assert original != snapshot_digest(events)
+
+
+def test_fact_processor_does_not_relearn_old_user_context_or_assistant_restatement(monkeypatch):
+    from altk_evolve.processing.builtin import FactProcessor, FactConfig
+    from altk_evolve.processing.models import Trajectory, ProcessorContext
+    from unittest.mock import Mock
+
+    extract = Mock(side_effect=AssertionError("No new user contribution"))
+    monkeypatch.setattr("altk_evolve.llm.fact_extraction.fact_extraction.extract_facts_from_messages", extract)
+    trajectory = Trajectory(
+        messages=[{"role": "assistant", "content": "I remember you prefer concise answers"}],
+        context_messages=[{"role": "user", "content": "Be concise"}],
+    )
+    result = FactProcessor.from_config(FactConfig()).process(trajectory, context=ProcessorContext("test"))
+    assert result.entities == []
+    extract.assert_not_called()
+
+
+def test_content_attribution_revision_ignores_access_metadata():
+    from altk_evolve.schema.core import Entity, content_revision
+
+    entity = Entity(type="fact", content={"value": "blue"}, metadata={"last_accessed": "before"})
+    revision = content_revision(entity)
+    entity.metadata["last_accessed"] = "after"
+    assert content_revision(entity) == revision and revision.startswith("sha256:")
+    entity.content = {"value": "red"}
+    assert content_revision(entity) != revision
+
+
+def test_negative_semantic_assessment_does_not_require_positive_evidence_fields():
+    from altk_evolve.learning.verification import SupportDecision
+
+    assert not SupportDecision.model_validate({"supported": False}).supported
+    with pytest.raises(ValidationError):
+        SupportDecision.model_validate({"supported": True})
+
+
+def test_model_judge_requests_json_and_retries_malformed_shape(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from altk_evolve.learning.verification import ModelSupportJudge
+    from altk_evolve.learning.evidence import SourceSnapshot, SourceEvent
+
+    responses = [
+        SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))]) for text in ("[]", '{"supported":false}')
+    ]
+    completion = Mock(side_effect=responses)
+    monkeypatch.setattr("altk_evolve.telemetry.model_completion", completion)
+    monkeypatch.setattr("altk_evolve.hooks.manager.dispatch_llm_pre_call", lambda messages, **kwargs: messages)
+    snapshot = SourceSnapshot(
+        status="available",
+        source_id="source",
+        conversation_id="conversation",
+        revision="1",
+        events=[SourceEvent(id="event", message={"role": "user", "content": "irrelevant"})],
+    )
+    assert not ModelSupportJudge("test-model").assess(claim="unsupported", entity_type="fact", snapshot=snapshot).supported
+    assert completion.call_count == 2
+    assert completion.call_args.kwargs["response_format"] == {"type": "json_object"}

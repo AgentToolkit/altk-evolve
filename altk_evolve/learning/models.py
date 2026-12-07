@@ -131,9 +131,13 @@ class JobReceipt(BaseModel):
     deduplicated: bool = False
 
 
+ResultStatus = Literal["pending_evidence", "verified", "withdrawn", "mixed", "empty"]
+
+
 class JobView(JobReceipt):
     evidence: EvidenceReference
-    result_status: Literal["pending_evidence"] = "pending_evidence"
+    result_status: ResultStatus = "pending_evidence"
+    result_states: dict[str, str] = Field(default_factory=dict)
     revision: int
     attempts: int
     max_attempts: int
