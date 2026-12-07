@@ -974,3 +974,30 @@ def test_confirmed_range_correction_fences_alternate_support_until_combined_revi
     assert not client.backend.search_entities(scope.namespace_id)
     with store.transaction() as conn:
         assert conn.execute("SELECT payload FROM evolve_learning_jobs").fetchone()["payload"] is None
+
+
+def test_assessment_upgrade_revalidates_but_source_outage_preserves_last_verified(evidence_runtime):
+    from altk_evolve.learning.evidence import SourceSnapshot
+    from altk_evolve.learning.verification import SupportDecision
+
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    judge.version = "policy-v1"
+    initial = evidence.verify(scope, entity.id, client=client)
+    assert initial.verification == "verified"
+    assert initial.supports[0].assessment_version == "policy-v1"
+    available = source.current
+    judge.version = "policy-v2"
+    judge.decision = SupportDecision(supported=False)
+    source.current = SourceSnapshot(status="unavailable", source_id="source", conversation_id="conversation", revision="1")
+    outage = evidence.verify(scope, entity.id, client=client)
+    assert outage.verification == "verified"
+    assert outage.supports == initial.supports
+    assert client.backend.search_entities(scope.namespace_id)
+    source.current = available
+    corrected = evidence.verify(scope, entity.id, client=client)
+    assert corrected.verification == "unsupported"
+    assert corrected.supports[0].assessment_version == "policy-v2"
+    assert not client.backend.search_entities(scope.namespace_id)
+    calls = judge.calls
+    assert evidence.verify(scope, entity.id, client=client).verification == "unsupported"
+    assert judge.calls == calls

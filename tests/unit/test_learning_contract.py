@@ -114,7 +114,8 @@ def test_model_judge_requests_json_and_retries_malformed_shape(monkeypatch):
     from altk_evolve.learning.evidence import SourceSnapshot, SourceEvent
 
     responses = [
-        SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))]) for text in ("[]", '{"supported":false}')
+        SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+        for text in ('{"instructions":[],"actions":[],"outcomes":[]}', "[]", '{"supported":false}')
     ]
     completion = Mock(side_effect=responses)
     monkeypatch.setattr("altk_evolve.telemetry.model_completion", completion)
@@ -127,7 +128,8 @@ def test_model_judge_requests_json_and_retries_malformed_shape(monkeypatch):
         events=[SourceEvent(id="event", message={"role": "user", "content": "irrelevant"})],
     )
     assert not ModelSupportJudge("test-model").assess(claim="unsupported", entity_type="fact", snapshot=snapshot).supported
-    assert completion.call_count == 2
+    assert completion.call_count == 3
+    assert "unsupported" not in completion.call_args_list[0].kwargs["messages"][1]["content"]
     assert completion.call_args.kwargs["response_format"] == {"type": "json_object"}
     assert completion.call_args.kwargs["temperature"] == 0
     assert "assistant-only quotes are invalid" in completion.call_args.kwargs["messages"][0]["content"]
@@ -173,3 +175,102 @@ def test_inferred_lesson_requires_outcome_and_independent_tool_quote():
     assert evidence._assess(None, entity, unknown_support, snapshot=without_outcome).state == "unsupported"
     evidence.judge.assess.return_value.quotes = [EvidenceQuote(event_id="answer", quote="Delivery remains unconfirmed.")]
     assert evidence._assess(None, entity, support, snapshot=snapshot).state == "unsupported"
+
+
+@pytest.mark.parametrize(
+    "checks", [[], [{"supported": True}], [{"claim_part": "fallback", "source_relationship": "absent", "supported": False}]]
+)
+def test_model_claim_checks_cannot_be_overridden_by_positive_overall_verdict(monkeypatch, checks):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from altk_evolve.learning.evidence import SourceSnapshot, SourceEvent
+    from altk_evolve.learning.verification import ModelSupportJudge, EvidenceUnavailable
+
+    source = {"instructions": [], "actions": [], "outcomes": []}
+    verdict = {"supported": True, "classification": "direct", "quotes": [], "claim_checks": checks}
+    completion = Mock(
+        side_effect=[
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(value)))])
+            for value in [source, verdict, verdict, verdict]
+        ]
+    )
+    monkeypatch.setattr("altk_evolve.telemetry.model_completion", completion)
+    monkeypatch.setattr("altk_evolve.hooks.manager.dispatch_llm_pre_call", lambda messages, **kwargs: messages)
+    snapshot = SourceSnapshot(
+        status="available",
+        source_id="source",
+        conversation_id="conversation",
+        revision="1",
+        events=[SourceEvent(id="event", message={"role": "user", "content": "Check PACKAGE-42."})],
+    )
+    if checks and checks[0]["supported"] is False:
+        assert not ModelSupportJudge("test-model").assess(claim="invented fallback", entity_type="guideline", snapshot=snapshot).supported
+    else:
+        with pytest.raises(EvidenceUnavailable):
+            ModelSupportJudge("test-model").assess(claim="invented fallback", entity_type="guideline", snapshot=snapshot)
+
+
+def test_combined_assessment_cache_includes_judge_version():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from altk_evolve.learning.evidence import SourceSnapshot, SourceEvent
+    from altk_evolve.learning.verification import EvidenceService, SupportDecision
+
+    service = object.__new__(EvidenceService)
+    service.judge = Mock(version="policy-v1")
+    service.judge.assess.return_value = SupportDecision(supported=True, classification="direct")
+    entity = SimpleNamespace(content="claim", type="guideline", metadata={"learning": {}})
+    snapshot = SourceSnapshot(
+        status="available",
+        source_id="source",
+        conversation_id="conversation",
+        revision="1",
+        events=[SourceEvent(id="event", message={"role": "user", "content": "claim"})],
+    )
+    initial = service._combined(entity, [snapshot])
+    entity.metadata["learning"]["combined_assessment"] = initial
+    assert service._combined(entity, [snapshot]) == initial
+    assert service.judge.assess.call_count == 1
+    service.judge.version = "policy-v2"
+    service.judge.assess.return_value = SupportDecision(supported=False)
+    reassessed = service._combined(entity, [snapshot])
+    assert not reassessed["supported"]
+    assert reassessed["assessment_version"] == "policy-v2"
+    assert service.judge.assess.call_count == 2
+
+
+def test_unsupported_assessment_cached_until_version_or_claim_changes():
+    from unittest.mock import Mock
+    from altk_evolve.learning.evidence import SourceSnapshot, SourceEvent
+    from altk_evolve.learning.verification import EvidenceService, EvidenceSupport, SupportDecision
+
+    service = object.__new__(EvidenceService)
+    service.judge = Mock(version="v1")
+    service.judge.assess.return_value = SupportDecision(supported=False)
+    snapshot = SourceSnapshot(
+        status="available",
+        source_id="source",
+        conversation_id="conversation",
+        revision="1",
+        events=[SourceEvent(id="event", message={"role": "user", "content": "Check PACKAGE-42."})],
+    )
+    reference = EvidenceReference(
+        source_id="source",
+        conversation_id="conversation",
+        event_ids=["event"],
+        source_revision="1",
+        source_ref="root",
+        content_digest=snapshot.content_digest,
+    )
+    entity = Entity(type="guideline", content="Invented fallback")
+    support = service._assess(None, entity, EvidenceSupport(reference=reference, state="pending"), snapshot=snapshot)
+    for _ in range(3):
+        assert service._assess(None, entity, support, snapshot=snapshot) == support
+    assert service.judge.assess.call_count == 1
+    service.judge.version = "v2"
+    support = service._assess(None, entity, support, snapshot=snapshot)
+    assert service.judge.assess.call_count == 2
+    entity.content = "Changed candidate"
+    service._assess(None, entity, support, snapshot=snapshot)
+    assert service.judge.assess.call_count == 3
