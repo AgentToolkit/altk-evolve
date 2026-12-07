@@ -492,7 +492,7 @@ def get_guidelines_with_attribution(
     payload: dict[str, Any] = {
         "text": text,
         "entity_ids": [entity.id for entity in entities],
-        "entity_revisions": {entity.id: content_revision(entity) for entity in entities},
+        "entity_revisions": {entity.id: entity.metadata.get("memory_revision") for entity in entities},
         "namespace_id": resolved_ns,
     }
     # Only on request, so a caller that doesn't ask gets the same bytes as before. Retrieval is
