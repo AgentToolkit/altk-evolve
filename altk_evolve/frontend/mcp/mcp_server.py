@@ -39,7 +39,7 @@ from altk_evolve.llm.fact_extraction.fact_extraction import (
 )
 from altk_evolve.llm.guidelines.guidelines import generate_guidelines
 from altk_evolve.schema.conflict_resolution import EntityUpdate
-from altk_evolve.schema.core import Entity, RecordedEntity
+from altk_evolve.schema.core import Entity, RecordedEntity, content_revision
 from altk_evolve.processing import Trajectory
 from altk_evolve.schema.exceptions import EvolveException, NamespaceNotFoundException
 
@@ -1098,6 +1098,9 @@ def retrieve_user_facts(
                 "query": query,
                 "matched_count": 0,
                 "categories": {},
+                "entity_ids": [],
+                "entity_revisions": {},
+                "attribution": "retrieved",
             }
         )
 
@@ -1111,6 +1114,9 @@ def retrieve_user_facts(
             "query": query,
             "matched_count": matched_count,
             "categories": categories,
+            "entity_ids": [fact.id for fact in facts],
+            "entity_revisions": {fact.id: content_revision(fact) for fact in facts},
+            "attribution": "retrieved",
         }
     )
 

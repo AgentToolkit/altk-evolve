@@ -4,12 +4,14 @@ Input is NOT application-encrypted. Deployments must explicitly provide database
 volume and backup protection; TTL purge does not erase historic backups or WAL.
 """
 
+from altk_evolve.db.postgres_schema import schema_initialization
+
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from typing import Callable, Any
+from typing import Callable, Any, cast
 import uuid
 
-from altk_evolve.learning.models import LearningScope, LearningConflict, LearningNotFound, LostClaim, JobView, canonical
+from altk_evolve.learning.models import LearningScope, LearningConflict, LearningNotFound, LostClaim, JobView, ResultStatus, canonical
 
 
 @dataclass(frozen=True)
@@ -27,7 +29,7 @@ class Claim:
 class PostgresLearningStore:
     def __init__(self, connect: Callable[[], Any]):
         self.connect = connect
-        with self.transaction() as conn:
+        with self.transaction() as conn, schema_initialization(conn):
             conn.execute("SELECT pg_advisory_xact_lock(hashtext('evolve.learning.schema.v1'))")
             conn.execute("""CREATE TABLE IF NOT EXISTS evolve_learning_jobs (
                 job_id TEXT PRIMARY KEY, scope_key TEXT NOT NULL, scope_json JSONB NOT NULL,
@@ -41,6 +43,7 @@ class PostgresLearningStore:
                 accepted_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(), input_expires_at TIMESTAMPTZ NOT NULL,
                 finished_at TIMESTAMPTZ, error_code TEXT, progress JSONB NOT NULL DEFAULT '{}',
                 UNIQUE(scope_key, submission_id))""")
+            conn.execute("ALTER TABLE evolve_learning_jobs ADD COLUMN IF NOT EXISTS evidence_results JSONB NOT NULL DEFAULT '{}'")
             conn.execute("CREATE INDEX IF NOT EXISTS evolve_learning_ready ON evolve_learning_jobs(status,next_at)")
             conn.execute("""CREATE TABLE IF NOT EXISTS evolve_learning_contributions (
                 scope_key TEXT NOT NULL, contribution_key TEXT NOT NULL, digest TEXT NOT NULL,
@@ -66,6 +69,20 @@ class PostgresLearningStore:
     @staticmethod
     def view(row: dict, *, deduplicated=False) -> JobView:
         progress = row["progress"]
+        references = [ref for refs in progress.values() for ref in refs]
+        states = {ref["entity_id"]: row.get("evidence_results", {}).get(ref["entity_id"], "pending") for ref in references}
+        categories = {
+            "verified" if state == "verified" else "pending_evidence" if state == "pending" else "withdrawn" for state in states.values()
+        }
+        result_status = (
+            next(iter(categories))
+            if len(categories) == 1
+            else "mixed"
+            if categories
+            else "empty"
+            if row["status"] == "succeeded"
+            else "pending_evidence"
+        )
         return JobView(
             job_id=row["job_id"],
             status=row["status"],
@@ -80,7 +97,9 @@ class PostgresLearningStore:
             attempts=row["attempts"],
             max_attempts=row["max_attempts"],
             completed_processors=sorted(progress),
-            result_refs=[ref for refs in progress.values() for ref in refs],
+            result_refs=references,
+            result_states=states,
+            result_status=cast(ResultStatus, result_status),
             error_code=row["error_code"],
             finished_at=row["finished_at"],
         )
@@ -124,7 +143,18 @@ class PostgresLearningStore:
             return self._duplicate(conn, scope, submission_id, digest, contribution_key, contribution_digest)
 
     def accept(
-        self, scope, submission, digest, contribution_key, contribution_digest, manifest, profile_revision, *, ttl_seconds, max_attempts
+        self,
+        scope,
+        submission,
+        digest,
+        contribution_key,
+        contribution_digest,
+        manifest,
+        profile_revision,
+        *,
+        ttl_seconds,
+        max_attempts,
+        on_accept=None,
     ):
         with self.transaction() as conn:
             existing = self._duplicate(conn, scope, submission.submission_id, digest, contribution_key, contribution_digest)
@@ -159,6 +189,8 @@ class PostgresLearningStore:
                 "INSERT INTO evolve_learning_deliveries(scope_key,submission_id,digest,job_id) VALUES (%s,%s,%s,%s)",
                 (scope.key, submission.submission_id, digest, row["job_id"]),
             )
+            if on_accept is not None:
+                on_accept(conn)
             return self.view(row)
 
     def get(self, scope, job_id):
