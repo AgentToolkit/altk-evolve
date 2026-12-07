@@ -101,7 +101,13 @@ class LearningService:
         if len(payload.encode()) > self.max_input_bytes:
             raise LearningValidationError("Learning input is too large")
         digest = hashlib.sha256(payload.encode()).hexdigest()
-        existing = self.store.duplicate(scope, submission.submission_id, digest)
+        contribution = submission.model_dump(mode="json", exclude={"submission_id", "processing_profile"})
+        contribution_digest = hashlib.sha256(canonical(contribution).encode()).hexdigest()
+        batch = submission.trajectory.batch
+        contribution_key = hashlib.sha256(
+            canonical([scope.key, batch.source, batch.conversation_id, batch.batch_id, batch.revision]).encode()
+        ).hexdigest()
+        existing = self.store.duplicate(scope, submission.submission_id, digest, contribution_key, contribution_digest)
         if existing is not None:
             return existing
         with self._client(scope, client) as executor:
@@ -116,6 +122,8 @@ class LearningService:
                 scope,
                 submission,
                 digest,
+                contribution_key,
+                contribution_digest,
                 plan.manifest(),
                 plan.revision,
                 ttl_seconds=self.input_ttl_seconds,

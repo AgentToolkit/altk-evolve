@@ -57,6 +57,18 @@ those privileges from the request body. Batch scope is overwritten from that tru
 identity before hashing/checkpointing. Input metadata cannot override identity,
 protection or learning provenance. Output ownership is stamped from trusted scope.
 
+Durable submissions currently reject batch aliases and alias revisions; adapters must
+supply one canonical contribution identity. The existing synchronous processing
+manager's alias support is unchanged.
+
+A contribution binds trusted scope plus source, conversation, batch ID and revision
+to a canonical input/evidence digest excluding delivery ID and requested profile.
+A new delivery ID for identical input returns the original receipt and result refs,
+even if the profile changed. Changed input for that contribution conflicts. Every
+secondary delivery ID is also retained and cannot later be reused with other input.
+Bindings survive payload purge. Intentional replay requires a new server-authorized
+application/replay scope; changing delivery or profile does not replay a contribution.
+
 A canonical SHA-256 digest of the normalized request detects ID reuse with changed
 input. Identical requests return the first receipt, including after profile updates
 or payload expiry. The captured profile manifest/revision remains immutable. A new
@@ -64,6 +76,11 @@ profile revision does not replay completed contributions; existing per-processor
 checkpoint semantics are retained. Source correction requires a new revision and
 submission ID. The caller-declared evidence digest is a source identifier, not proof
 of authenticity or semantic support.
+
+Existing experimental queues created before contribution bindings must undergo an
+explicit migration before startup; the store fails closed for unbound jobs rather
+than silently admitting duplicates. There is no automatic reconstruction from an
+expired raw-input snapshot. Fresh databases initialize all bindings atomically.
 
 ## Commit and recovery guarantees
 

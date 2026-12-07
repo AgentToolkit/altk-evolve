@@ -406,3 +406,100 @@ def test_pending_candidates_do_not_consume_public_query_limit(runtime, query):
     records = client.backend.search_entities(scope.namespace_id, query=query, limit=1)
     assert len(records) == 1 and records[0].content == "verified behind candidates"
     assert len(client.backend.scan_entities(scope.namespace_id)) == 4
+
+
+def test_contribution_identity_retains_receipt_and_secondary_deliveries(runtime):
+    service, store, scope, factory, client = runtime
+    first = service.submit(scope, submission(), client=client)
+    completed = service.run_once("worker", client=client)
+    client.processing.put(
+        "learning", {"processors": [{"id": "facts", "plugin": Echo.id, "config": {"text": "new plan"}}]}, expected_revision=1
+    )
+    second = service.submit(scope, submission("second", processing_profile={"id": "learning", "revision": 2}), client=client)
+    assert second.job_id == first.job_id
+    assert second.profile_revision == 1 and second.deduplicated
+    assert second.result_refs == completed.result_refs and second.status == "succeeded"
+    changed = submission("second")
+    changed["trajectory"]["batch"]["revision"] = "2"
+    changed["evidence"]["source_revision"] = "2"
+    with pytest.raises(LearningConflict):
+        service.submit(scope, changed, client=client)
+    changed["submission_id"] = "third"
+    assert service.submit(scope, changed, client=client).job_id != first.job_id
+    assert len(service.list(scope)) == 2
+
+
+@pytest.mark.parametrize("field", ["messages", "evidence"])
+def test_changed_contribution_rejected_even_with_new_delivery(runtime, field):
+    service, store, scope, factory, client = runtime
+    service.submit(scope, submission(), client=client)
+    changed = submission("new-delivery")
+    if field == "messages":
+        changed["trajectory"]["messages"][0]["content"] = "changed"
+    else:
+        changed["evidence"]["content_digest"] = "b" * 64
+    with pytest.raises(LearningConflict):
+        service.submit(scope, changed, client=client)
+    assert len(service.list(scope)) == 1
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_concurrent_deliveries_bind_one_contribution(runtime, changed):
+    service, store, scope, factory, client = runtime
+    requests = [submission("delivery-a"), submission("delivery-b")]
+    if changed:
+        requests[1]["trajectory"]["messages"][0]["content"] = "different"
+    from threading import Barrier
+
+    barrier = Barrier(2)
+
+    def submit(request):
+        barrier.wait()
+        try:
+            return service.submit(scope, request)
+        except LearningConflict:
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(submit, requests))
+    assert sum(result is None for result in results) == int(changed)
+    accepted = [result for result in results if result is not None]
+    assert len({result.job_id for result in accepted}) == 1
+    assert sum(not result.deduplicated for result in accepted) == 1
+    assert len(service.list(scope)) == 1
+
+
+def test_contribution_binding_survives_input_purge(runtime):
+    service, store, scope, factory, client = runtime
+    first = service.submit(scope, submission(), client=client)
+    with store.transaction() as conn:
+        conn.execute("UPDATE evolve_learning_jobs SET input_expires_at=clock_timestamp()-interval '1 second'")
+    store.purge_expired()
+    duplicate = service.submit(scope, submission("after-expiry"), client=client)
+    assert duplicate.job_id == first.job_id and duplicate.status == "expired"
+    changed = submission("changed-after-expiry")
+    changed["trajectory"]["messages"][0]["content"] = "changed"
+    with pytest.raises(LearningConflict):
+        service.submit(scope, changed, client=client)
+
+
+def test_unbound_preview_jobs_require_explicit_migration(runtime):
+    service, store, scope, factory, client = runtime
+    service.submit(scope, submission(), client=client)
+    with store.transaction() as conn:
+        conn.execute("DELETE FROM evolve_learning_deliveries")
+        conn.execute("DELETE FROM evolve_learning_contributions")
+    with pytest.raises(LearningConflict, match="migration"):
+        PostgresLearningStore(store.connect)
+
+
+@pytest.mark.parametrize("alias_field,alias_value", [("aliases", ["another-event"]), ("alias_revisions", {"another-event": "1"})])
+def test_durable_transport_rejects_aliases(runtime, alias_field, alias_value):
+    from pydantic import ValidationError
+
+    service, store, scope, factory, client = runtime
+    request = submission()
+    request["trajectory"]["batch"][alias_field] = alias_value
+    with pytest.raises(ValidationError, match="aliases"):
+        service.submit(scope, request, client=client)
+    assert service.list(scope) == []
