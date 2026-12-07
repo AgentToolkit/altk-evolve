@@ -7,6 +7,7 @@ precedes the fenced checkpoint transaction, allowing replay after worker death.
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from altk_evolve.db.postgres_schema import schema_initialization
 from altk_evolve.learning.models import LearningConflict, LostClaim, canonical
 
 
@@ -20,7 +21,7 @@ class SourceClaim:
 class PostgresSourceStore:
     def __init__(self, connect):
         self.connect = connect
-        with self.transaction() as conn:
+        with self.transaction() as conn, schema_initialization(conn):
             conn.execute("SELECT pg_advisory_xact_lock(hashtext('evolve.sources.v1'))")
             conn.execute("""CREATE TABLE IF NOT EXISTS evolve_sources (
                 source_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
