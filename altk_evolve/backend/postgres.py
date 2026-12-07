@@ -443,18 +443,25 @@ class PostgresEntityBackend(BaseEntityBackend):
 
     # ── search / delete ──────────────────────────────────────────────
 
+    def _search_serving_entities(self, namespace_id, query, filters, limit):
+        return self._search_entities_impl(namespace_id, query, filters, limit, _serving_only=True)
+
     def _search_entities_impl(
         self,
         namespace_id: str,
         query: str | None = None,
         filters: dict | None = None,
         limit: int = 10,
+        *,
+        _serving_only: bool = False,
     ) -> list[RecordedEntity]:
         self._validate_namespace(namespace_id)
         table = self._table_name(namespace_id)
         filters = filters or {}
 
         where_parts: list[sql.Composable] = []
+        if _serving_only:
+            where_parts.append(sql.SQL("(NOT (metadata ? 'learning') OR metadata #>> '{learning,verification}' = 'verified')"))
         params: list[Any] = []
         for key, value in filters.items():
             if value is None:
