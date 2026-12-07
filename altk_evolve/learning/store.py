@@ -42,6 +42,17 @@ class PostgresLearningStore:
                 finished_at TIMESTAMPTZ, error_code TEXT, progress JSONB NOT NULL DEFAULT '{}',
                 UNIQUE(scope_key, submission_id))""")
             conn.execute("CREATE INDEX IF NOT EXISTS evolve_learning_ready ON evolve_learning_jobs(status,next_at)")
+            conn.execute("""CREATE TABLE IF NOT EXISTS evolve_learning_contributions (
+                scope_key TEXT NOT NULL, contribution_key TEXT NOT NULL, digest TEXT NOT NULL,
+                job_id TEXT NOT NULL REFERENCES evolve_learning_jobs(job_id), PRIMARY KEY(scope_key,contribution_key))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS evolve_learning_deliveries (
+                scope_key TEXT NOT NULL, submission_id TEXT NOT NULL, digest TEXT NOT NULL,
+                job_id TEXT NOT NULL REFERENCES evolve_learning_jobs(job_id), PRIMARY KEY(scope_key,submission_id))""")
+            if conn.execute("""SELECT 1 FROM evolve_learning_jobs j
+                LEFT JOIN evolve_learning_deliveries d ON d.scope_key=j.scope_key AND d.submission_id=j.submission_id AND d.job_id=j.job_id
+                LEFT JOIN evolve_learning_contributions c ON c.scope_key=j.scope_key AND c.job_id=j.job_id
+                WHERE d.job_id IS NULL OR c.job_id IS NULL LIMIT 1""").fetchone():
+                raise LearningConflict("Existing learning jobs require an explicit contribution-identity migration")
 
     @contextmanager
     def transaction(self):
@@ -74,24 +85,56 @@ class PostgresLearningStore:
             finished_at=row["finished_at"],
         )
 
-    def duplicate(self, scope, submission_id, digest):
-        with self.transaction() as conn:
-            row = conn.execute(
-                "SELECT * FROM evolve_learning_jobs WHERE scope_key=%s AND submission_id=%s", (scope.key, submission_id)
-            ).fetchone()
-        if row is None:
+    @staticmethod
+    def _lock_identities(conn, scope, submission_id, contribution_key):
+        # Resolution happens outside this short transaction. Acceptance locks
+        # both identities in a stable order before checking either binding.
+        for key in sorted(("delivery:" + scope.key + ":" + submission_id, "contribution:" + scope.key + ":" + contribution_key)):
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (key,))
+
+    def _duplicate(self, conn, scope, submission_id, digest, contribution_key, contribution_digest):
+        self._lock_identities(conn, scope, submission_id, contribution_key)
+        delivery = conn.execute(
+            "SELECT digest,job_id FROM evolve_learning_deliveries WHERE scope_key=%s AND submission_id=%s", (scope.key, submission_id)
+        ).fetchone()
+        if delivery is not None:
+            if delivery["digest"] != digest:
+                raise LearningConflict("Submission identity already has different input")
+            row = conn.execute("SELECT * FROM evolve_learning_jobs WHERE job_id=%s", (delivery["job_id"],)).fetchone()
+            return self.view(row, deduplicated=True)
+        contribution = conn.execute(
+            "SELECT digest,job_id FROM evolve_learning_contributions WHERE scope_key=%s AND contribution_key=%s",
+            (scope.key, contribution_key),
+        ).fetchone()
+        if contribution is None:
             return None
-        if row["input_digest"] != digest:
-            raise LearningConflict("Submission identity already has different input")
+        if contribution["digest"] != contribution_digest:
+            raise LearningConflict("Contribution revision already has different input; use a new source revision")
+        # Remember every delivery, even when it aliases an existing receipt, so
+        # that its identity cannot later be reused with changed content.
+        conn.execute(
+            "INSERT INTO evolve_learning_deliveries(scope_key,submission_id,digest,job_id) VALUES (%s,%s,%s,%s)",
+            (scope.key, submission_id, digest, contribution["job_id"]),
+        )
+        row = conn.execute("SELECT * FROM evolve_learning_jobs WHERE job_id=%s", (contribution["job_id"],)).fetchone()
         return self.view(row, deduplicated=True)
 
-    def accept(self, scope, submission, digest, manifest, profile_revision, *, ttl_seconds, max_attempts):
+    def duplicate(self, scope, submission_id, digest, contribution_key, contribution_digest):
         with self.transaction() as conn:
+            return self._duplicate(conn, scope, submission_id, digest, contribution_key, contribution_digest)
+
+    def accept(
+        self, scope, submission, digest, contribution_key, contribution_digest, manifest, profile_revision, *, ttl_seconds, max_attempts
+    ):
+        with self.transaction() as conn:
+            existing = self._duplicate(conn, scope, submission.submission_id, digest, contribution_key, contribution_digest)
+            if existing is not None:
+                return existing
             row = conn.execute(
                 """INSERT INTO evolve_learning_jobs
                 (job_id,scope_key,scope_json,submission_id,input_digest,manifest,profile_id,profile_revision,batch,evidence,payload,input_expires_at,max_attempts)
                 VALUES (%s,%s,%s::jsonb,%s,%s,%s::jsonb,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb,clock_timestamp()+(%s * interval '1 second'),%s)
-                ON CONFLICT (scope_key,submission_id) DO NOTHING RETURNING *""",
+                RETURNING *""",
                 (
                     str(uuid.uuid4()),
                     scope.key,
@@ -108,14 +151,15 @@ class PostgresLearningStore:
                     max_attempts,
                 ),
             ).fetchone()
-            if row is not None:
-                return self.view(row)
-            row = conn.execute(
-                "SELECT * FROM evolve_learning_jobs WHERE scope_key=%s AND submission_id=%s", (scope.key, submission.submission_id)
-            ).fetchone()
-            if row["input_digest"] != digest:
-                raise LearningConflict("Submission identity already has different input")
-            return self.view(row, deduplicated=True)
+            conn.execute(
+                "INSERT INTO evolve_learning_contributions(scope_key,contribution_key,digest,job_id) VALUES (%s,%s,%s,%s)",
+                (scope.key, contribution_key, contribution_digest, row["job_id"]),
+            )
+            conn.execute(
+                "INSERT INTO evolve_learning_deliveries(scope_key,submission_id,digest,job_id) VALUES (%s,%s,%s,%s)",
+                (scope.key, submission.submission_id, digest, row["job_id"]),
+            )
+            return self.view(row)
 
     def get(self, scope, job_id):
         with self.transaction() as conn:

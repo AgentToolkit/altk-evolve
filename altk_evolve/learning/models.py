@@ -85,6 +85,8 @@ class LearningSubmission(BaseModel):
         if self.trajectory.batch is None:
             raise ValueError("Durable learning requires a batch identity")
         batch = self.trajectory.batch
+        if batch.aliases or batch.alias_revisions:
+            raise ValueError("Durable learning does not yet accept batch aliases; submit one canonical contribution identity")
         if (self.evidence.source_id, self.evidence.conversation_id, self.evidence.source_revision) != (
             batch.source,
             batch.conversation_id,
