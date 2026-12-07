@@ -197,7 +197,8 @@ class LangfuseSource:
             "fields": "basic,io,time",
             "filter": json.dumps([{"column": "id", "operator": "=", "type": "string", "value": identity}]),
         }
-        matches, seen = [], set()
+        matches: list[dict[str, Any]] = []
+        seen: set[str] = set()
         for _ in range(100):
             result = self._get(params)
             matches.extend(row for row in result["data"] if row.get("id") == identity)
