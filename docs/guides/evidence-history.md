@@ -33,7 +33,11 @@ External corrections are observed by the next source poll/current-range fetch.
 
 `ModelSupportJudge(model, custom_llm_provider=...)` uses the native model transport
 and LLM-egress hooks. The configured provider must support JSON-object response mode;
-malformed responses retry at most three times and fail closed. Its structured assessment must cover the entire claim, classify
+it first extracts source actors, actions and targets without seeing the candidate. A second
+call compares every candidate clause with these relationships and the original events.
+This separates source extraction from candidate evaluation and explicitly checks for
+changed identifier roles and invented recovery steps. Malformed extraction fails closed;
+malformed final assessments retry at most three times. Its structured assessment must cover the entire claim, classify
 it as direct or inferred, and cite exact quotes from specific events. The service
 independently checks each quote's verbatim presence. Personal facts require newly
 contributed user-authored evidence; assistant assertions and supporting context alone
@@ -75,8 +79,14 @@ remain withdrawn for review. Administrative records remain available for review.
 `run_once(worker_id, client=..., limit=10, interval_seconds=60, lease_seconds=300)`
 leases bounded periodic work from durable job receipts. Scopes come from immutable
 receipt identity, not candidate metadata. It skips model reassessment for unchanged,
-previously verified claim/range pairs, but still checks current source availability
-and revision. Prior combined verdicts survive source outages; incomplete evidence
+previously verified or unsupported claim/range pairs under the same judge policy version, but still checks current source availability
+and revision. ModelSupportJudge versions include its policy, configured model and provider;
+a changed version triggers reassessment of support and combined verdicts on the next
+available-source check. Custom judges without a version retain the existing cache behavior.
+A policy upgrade does not withdraw previously verified memories during a source outage.
+Terminal negative verdicts are cached too: periodic polling cannot retry the same
+evidence until the model eventually accepts it. A changed claim, source or version
+requires a fresh assessment; pending work and operational failures remain retryable. Prior combined verdicts survive source outages; incomplete evidence
 cannot revive a previously withdrawn claim. Slow duplicate poll work is harmless at publication because entity
 comparison rejects stale decisions. Content-free worker error codes record forbidden
 sources and unavailable model/source reads without stopping unrelated learning.
