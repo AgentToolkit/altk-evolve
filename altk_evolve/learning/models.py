@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Literal, Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, model_serializer, AfterValidator, AnyHttpUrl, TypeAdapter
 
 from altk_evolve.processing.models import ProfileReference, Trajectory, TrajectoryBatch
 
@@ -51,6 +51,19 @@ def canonical(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
+def validate_conversation_url(value: str) -> str:
+    """Navigation metadata only. Never fetch this URL to verify evidence."""
+    if any(ord(char) < 33 or ord(char) == 127 for char in value) or "\\" in value:
+        raise ValueError("Conversation URL must not contain whitespace or backslashes")
+    parsed = TypeAdapter(AnyHttpUrl).validate_python(value)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Conversation URL must not contain credentials")
+    return str(parsed)
+
+
+ConversationURL = Annotated[str, Field(max_length=2048), AfterValidator(validate_conversation_url)]
+
+
 class EvidenceReference(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_id: str = Field(min_length=1, max_length=256)
@@ -59,6 +72,18 @@ class EvidenceReference(BaseModel):
     source_revision: str = Field(min_length=1, max_length=256)
     content_digest: str = Field(pattern="^[0-9a-f]{64}$")
     source_ref: str = Field(min_length=1, max_length=2048)
+    conversation_url: ConversationURL | None = Field(
+        default=None, description="Optional HTTP(S) link to the conversation in the originating agent; navigation only."
+    )
+
+    @model_serializer(mode="wrap")
+    def serialize_reference(self, handler):
+        data = handler(self)
+        # Preserve existing submission digests when the optional field is absent.
+        if self.conversation_url is None:
+            data.pop("conversation_url", None)
+        return data
+
     context_event_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(default_factory=list, max_length=1000)
 
     @model_validator(mode="after")

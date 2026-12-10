@@ -130,6 +130,30 @@ class BaseEntityBackend(ABC):
         results = [entity for entity in results if self._learning_is_serving(entity)]
         return dispatch_memory_post_read(self, namespace_id, results, query=query, filters=filters)
 
+    def search_entities_scored(self, namespace_id, query, filters=None, limit=10, min_similarity=None):
+        """Opt-in scored retrieval. Never falls back to unqueried records.
+
+        Unsupported stores fail explicitly; existing search APIs are unchanged.
+        Read hooks run only on qualified results, and may remove/redact them.
+        """
+        import math
+        from altk_evolve.schema.core import ScoredEntity
+
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Scored retrieval requires a nonblank query")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        if min_similarity is not None and (not math.isfinite(min_similarity) or not -1 <= min_similarity <= 1):
+            raise ValueError("min_similarity must be finite and between -1 and 1")
+        matches = self._search_scored_impl(namespace_id, query, filters, limit)
+        matches = [m for m in matches if self._learning_is_serving(m.entity) and (min_similarity is None or m.similarity >= min_similarity)]
+        scores = {m.entity.id: m.similarity for m in matches}
+        entities = dispatch_memory_post_read(self, namespace_id, [m.entity for m in matches], query=query, filters=filters)
+        return [ScoredEntity(entity=e, similarity=scores[e.id]) for e in entities if e.id in scores][:limit]
+
+    def _search_scored_impl(self, namespace_id, query, filters, limit):
+        raise NotImplementedError("Scored cosine retrieval is not supported by this backend")
+
     def _search_serving_entities(self, namespace_id, query, filters, limit):
         """Storage adapters may exclude non-serving rows before applying limits."""
         return self._search_entities_impl(namespace_id, query, filters, limit)

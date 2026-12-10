@@ -136,7 +136,8 @@ def pg_store():
 
 @pytest.mark.e2e
 def test_real_postgres_fenced_acceptance_and_replay(pg_store):
-    adapter = source()
+    row = {**observation(), "metadata": {"conversation_url": "https://agent.example/chats/session"}}
+    adapter = source(row)
     accepted = {}
 
     class Queue:
@@ -152,11 +153,12 @@ def test_real_postgres_fenced_acceptance_and_replay(pg_store):
     original = pg_store.accepted
     pg_store.accepted = lambda *args: (_ for _ in ()).throw(RuntimeError("crash"))
     with pytest.raises(RuntimeError):
-        engine._observation(claim, observation(), now)
+        engine._observation(claim, row, now)
     pg_store.accepted = original
-    assert engine._observation(claim, observation(), now) == 1
+    assert engine._observation(claim, row, now) == 1
     assert len(accepted) == 1
-    assert engine._observation(claim, observation(), now) == 0
+    assert next(iter(accepted.values())).evidence.conversation_url == row["metadata"]["conversation_url"]
+    assert engine._observation(claim, row, now) == 0
     with pg_store.transaction() as conn:
         conn.execute("UPDATE evolve_sources SET lease_until=now()-interval '1 second'")
     replacement = pg_store.claim("synthetic", "replacement", 60)
@@ -559,3 +561,17 @@ def test_pending_known_correction_survives_callback_failure_and_outage(pg_store)
     engine.retry_corrections()
     assert handled == [ref.content_digest]
     assert pg_store.pending_corrections("synthetic") == []
+
+
+@pytest.mark.unit
+def test_custom_agent_conversation_link_from_root_metadata():
+    adapter = source()
+    assert adapter.conversation_url(observation()) is None
+    for metadata in (
+        {"conversation_url": "http://localhost:3000/conversations/c"},
+        '{"conversation_url":"http://localhost:3000/conversations/c"}',
+    ):
+        row = {**observation(), "metadata": metadata}
+        assert adapter.conversation_url(row) == "http://localhost:3000/conversations/c"
+    with pytest.raises(ValueError):
+        adapter.conversation_url({**observation(), "metadata": {"conversation_url": "javascript:alert(1)"}})

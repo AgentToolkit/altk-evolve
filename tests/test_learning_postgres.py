@@ -632,14 +632,18 @@ def test_managed_history_same_engine_restart_delete_and_privacy(runtime):
 
     evidence = EvidenceService(store, SourceRegistry(), Judge())
     history = ManagedHistoryService(store, service, evidence)
-    receipt = history.save(scope, submission(), client=client)
+    linked = submission()
+    linked["evidence"]["conversation_url"] = "https://agent.example/conversations/conversation"
+    receipt = history.save(scope, linked, client=client)
     assert receipt.batch.source == "managed"
-    assert history.save(scope, submission(), client=client).job_id == receipt.job_id
+    assert history.save(scope, linked, client=client).job_id == receipt.job_id
     assert history.get(scope, "conversation")[0].events[0].message["content"] == "private raw text"
     assert len(history.list(scope)) == 1
     service.run_once("worker", client=client)
     entity = client.backend.scan_entities(scope.namespace_id)[0]
     assert evidence.verify(scope, entity.id, client=client).verification == "verified"
+    inspected = evidence.inspect(scope, entity.id, client=client)
+    assert inspected.supports[0].reference.conversation_url == linked["evidence"]["conversation_url"]
     with pytest.raises(LearningNotFound):
         history.get(replace(scope, subject_id="bob"), "conversation")
     recreated = ManagedHistoryService(store, service, EvidenceService(store, SourceRegistry(), Judge()))
@@ -651,7 +655,7 @@ def test_managed_history_same_engine_restart_delete_and_privacy(runtime):
     with store.transaction() as conn:
         assert conn.execute("SELECT snapshot FROM evolve_managed_history").fetchone()["snapshot"] is None
         assert conn.execute("SELECT payload FROM evolve_learning_jobs").fetchone()["payload"] is None
-    assert history.save(scope, submission(), client=client).deduplicated
+    assert history.save(scope, linked, client=client).deduplicated
     assert history.list(scope) == []  # retry does not resurrect deleted history
 
 
@@ -1001,3 +1005,73 @@ def test_assessment_upgrade_revalidates_but_source_outage_preserves_last_verifie
     calls = judge.calls
     assert evidence.verify(scope, entity.id, client=client).verification == "unsupported"
     assert judge.calls == calls
+
+
+def test_memory_preferences_are_durable_scoped_and_revisioned(runtime):
+    from altk_evolve.preferences import MemoryPreferences, PreferenceConflict, MemoryDisabled
+
+    service, store, scope, factory, client = runtime
+    prefs = MemoryPreferences(client.backend.conn)
+    assert prefs.get(scope.namespace_id, scope.application_id, scope.subject_id)["effective_enabled"]
+    prefs.put(scope.namespace_id, scope.application_id, scope.subject_id, enabled=False, expected_revision=0, actor="alice")
+    other = MemoryPreferences(factory(scope).backend.conn)
+    assert not other.get(scope.namespace_id, scope.application_id, "alice")["effective_enabled"]
+    assert other.get(scope.namespace_id, scope.application_id, "bob")["effective_enabled"]
+    assert other.get(scope.namespace_id, "other-app", "alice")["effective_enabled"]
+    with pytest.raises(PreferenceConflict):
+        prefs.put(scope.namespace_id, scope.application_id, "alice", enabled=True, expected_revision=0, actor="alice")
+    prefs.put(scope.namespace_id, scope.application_id, "admin", enabled=False, expected_revision=0, actor="admin", instance=True)
+    with pytest.raises(MemoryDisabled):
+        other.require_enabled(replace(scope, subject_id="bob"))
+
+
+def test_disabled_memory_archives_without_queuing_learning_and_blocks_external(runtime):
+    from altk_evolve.preferences import MemoryPreferences, MemoryDisabled
+
+    service, store, scope, factory, client = runtime
+    prefs = MemoryPreferences(client.backend.conn)
+    prefs.put(scope.namespace_id, scope.application_id, "alice", enabled=False, expected_revision=0, actor="alice")
+    service.preference_check = lambda conn, s, lock: MemoryPreferences(conn, initialize=False).require_enabled(s, lock=lock)
+    with pytest.raises(MemoryDisabled):
+        service.submit(scope, submission(), client=client)
+    archived = []
+    receipt = service._submit(scope, submission(), client=client, on_accept=lambda conn: archived.append(True))
+    assert archived == [True]
+    assert receipt.status == "cancelled" and receipt.error_code == "memory_disabled"
+    assert service.run_once("worker", client=client) is None
+    assert not client.scan_entities(scope.namespace_id)
+    duplicate = service._submit(scope, submission(), client=client, on_accept=lambda conn: archived.append(True))
+    assert duplicate.job_id == receipt.job_id and archived == [True]
+
+
+def test_memory_disabled_after_acceptance_prevents_worker_generation(runtime):
+    from altk_evolve.preferences import MemoryPreferences
+
+    service, store, scope, factory, client = runtime
+    prefs = MemoryPreferences(client.backend.conn)
+    service.preference_check = lambda conn, s, lock: MemoryPreferences(conn, initialize=False).require_enabled(s, lock=lock)
+    receipt = service.submit(scope, submission(), client=client)
+    prefs.put(scope.namespace_id, scope.application_id, "alice", enabled=False, expected_revision=0, actor="alice")
+    result = service.run_once("worker", client=client)
+    assert result.job_id == receipt.job_id and result.error_code == "memory_disabled"
+    assert not client.scan_entities(scope.namespace_id)
+
+
+def test_preference_change_during_generation_fences_memory_commit(runtime, monkeypatch):
+    from altk_evolve.preferences import MemoryPreferences
+
+    service, store, scope, factory, client = runtime
+    preferences = MemoryPreferences(factory(scope).backend.conn)
+    service.preference_check = lambda conn, s, lock: MemoryPreferences(conn, initialize=False).require_enabled(s, lock=lock)
+    original = client.processing.generate
+
+    def disable_after_generation(*args, **kwargs):
+        result = original(*args, **kwargs)
+        preferences.put(scope.namespace_id, scope.application_id, "alice", enabled=False, expected_revision=0, actor="alice")
+        return result
+
+    monkeypatch.setattr(client.processing, "generate", disable_after_generation)
+    service.submit(scope, submission(), client=client)
+    receipt = service.run_once("worker", client=client)
+    assert receipt.error_code == "memory_disabled"
+    assert client.scan_entities(scope.namespace_id) == []
