@@ -155,11 +155,13 @@ class PostgresLearningStore:
         ttl_seconds,
         max_attempts,
         on_accept=None,
+        admission=None,
     ):
         with self.transaction() as conn:
             existing = self._duplicate(conn, scope, submission.submission_id, digest, contribution_key, contribution_digest)
             if existing is not None:
                 return existing
+            enabled = admission(conn) if admission else True
             row = conn.execute(
                 """INSERT INTO evolve_learning_jobs
                 (job_id,scope_key,scope_json,submission_id,input_digest,manifest,profile_id,profile_revision,batch,evidence,payload,input_expires_at,max_attempts)
@@ -191,6 +193,13 @@ class PostgresLearningStore:
             )
             if on_accept is not None:
                 on_accept(conn)
+            if not enabled:
+                row = conn.execute(
+                    """UPDATE evolve_learning_jobs SET status='cancelled',
+                    error_code='memory_disabled',payload=NULL,finished_at=clock_timestamp(),revision=revision+1
+                    WHERE job_id=%s RETURNING *""",
+                    (row["job_id"],),
+                ).fetchone()
             return self.view(row)
 
     def get(self, scope, job_id):

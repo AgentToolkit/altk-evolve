@@ -19,8 +19,9 @@ from altk_evolve.processing.models import ProfileReference, ProcessingError
 
 
 class _ClaimGuard:
-    def __init__(self, store, claim):
+    def __init__(self, store, claim, preference_check=None):
         self.store, self.claim = store, claim
+        self.preference_check = preference_check
 
     def before_commit(self, backend, namespace_id):
         from altk_evolve.backend.postgres import PostgresEntityBackend
@@ -28,6 +29,8 @@ class _ClaimGuard:
         if not isinstance(backend, PostgresEntityBackend) or not backend.in_transaction or namespace_id != self.claim.scope.namespace_id:
             raise LearningValidationError("Learning requires its scoped PostgreSQL entity transaction")
         self.store.assert_claim(backend.conn, self.claim)
+        if self.preference_check:
+            self.preference_check(backend.conn, self.claim.scope, True)
 
     def after_commit(self, backend, namespace_id, checkpoint, updates, *, duplicate):
         if checkpoint is None or "processor_id" not in checkpoint[1]:
@@ -66,6 +69,7 @@ class LearningService:
         max_attempts=3,
         lease_seconds=60,
         max_input_bytes=1048576,
+        preference_check=None,
     ):
         if (
             not 1 <= input_ttl_seconds <= 604800
@@ -75,6 +79,7 @@ class LearningService:
         ):
             raise LearningValidationError("Invalid learning execution bounds")
         self.store, self.client_factory = store, client_factory
+        self.preference_check = preference_check
         self.allowed_profiles = frozenset(allowed_profiles)
         self.profile_authorizer = profile_authorizer
         self.input_ttl_seconds, self.max_attempts = input_ttl_seconds, max_attempts
@@ -123,9 +128,25 @@ class LearningService:
 
             if not isinstance(executor.backend, PostgresEntityBackend):
                 raise LearningValidationError("Durable learning currently requires PostgreSQL")
+            if self.preference_check and on_accept is None:
+                self.preference_check(executor.backend.conn, scope, False)
             plan = executor.processing.resolve(submission.processing_profile)
             if not plan.processor_types:
                 raise LearningValidationError("Learning profile must contain a processor")
+
+            def admission(conn):
+                if not self.preference_check:
+                    return True
+                from altk_evolve.preferences import MemoryDisabled
+
+                try:
+                    self.preference_check(conn, scope, False)
+                except MemoryDisabled:
+                    if on_accept is None:
+                        raise
+                    return False  # Local history still archives; no learning is queued.
+                return True
+
             return self.store.accept(
                 scope,
                 submission,
@@ -137,6 +158,7 @@ class LearningService:
                 ttl_seconds=self.input_ttl_seconds,
                 max_attempts=self.max_attempts,
                 on_accept=on_accept,
+                admission=admission,
             )
 
     def get(self, scope, job_id):
@@ -198,7 +220,9 @@ class LearningService:
                     APIConnectionError,
                 ),
             )
-            code = "transient_failure" if retryable else "processing_failed"
+            from altk_evolve.preferences import MemoryDisabled
+
+            code = "memory_disabled" if isinstance(exc, MemoryDisabled) else ("transient_failure" if retryable else "processing_failed")
             self.store.fail(claim, retryable=retryable, error_code=code, backoff_seconds=min(60, 2 ** min(claim.epoch, 6)))
         finally:
             stopped.set()
@@ -207,6 +231,8 @@ class LearningService:
 
     def execute_claim(self, claim, client, *, lost=None):
         """Internal worker entry; exposed for deterministic takeover/fault tests."""
+        if self.preference_check:
+            self.preference_check(client.backend.conn, claim.scope, False)
         submission = LearningSubmission.model_validate(claim.payload)
         trajectory = submission.trajectory
         assert trajectory.batch is not None
@@ -216,7 +242,7 @@ class LearningService:
         if plan.manifest() != claim.manifest:
             raise ProcessingError("Accepted processing plan changed")
         client.backend.validate_namespace(claim.scope.namespace_id)
-        guard = _ClaimGuard(self.store, claim)
+        guard = _ClaimGuard(self.store, claim, self.preference_check)
         skipped = set()
         for processor in plan.manifest()["processors"]:
             keys = trajectory.batch.checkpoint_keys(processor["id"])

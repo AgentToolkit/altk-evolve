@@ -253,8 +253,24 @@ def build_memory_router(*, client_dependency: Callable[..., Any], scope_dependen
         return invoke(pair, "store_user_facts", user_id=_user(scope), message=body.message, metadata=json.dumps(metadata))
 
     @router.get("/memory/facts")
-    def facts(query: str | None = None, limit: int = Query(5, ge=1, le=100), pair=Depends(service)):
-        return invoke(pair, "retrieve_user_facts", user_id=_user(pair[1]), agent_id=pair[1].agent_id, query=query, limit=limit)
+    def facts(
+        query: str | None = None,
+        limit: int = Query(5, ge=1, le=100),
+        include_scores: bool = False,
+        min_similarity: float | None = Query(None, ge=-1, le=1),
+        pair=Depends(service),
+    ):
+        options = (
+            {"include_scores": include_scores, "min_similarity": min_similarity} if include_scores or min_similarity is not None else {}
+        )
+        try:
+            return invoke(
+                pair, "retrieve_user_facts", user_id=_user(pair[1]), agent_id=pair[1].agent_id, query=query, limit=limit, **options
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        except NotImplementedError:
+            raise HTTPException(501, "Scored retrieval is not supported by this backend") from None
 
     @router.get("/manage/memory/entities")
     def admin_inventory(

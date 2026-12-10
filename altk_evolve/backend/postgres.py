@@ -44,6 +44,19 @@ def _entity_row_factory(cursor: psycopg.Cursor[Any]) -> Callable[[Sequence[Any]]
     return make_row
 
 
+def _scored_row_factory(cursor):
+    from altk_evolve.schema.core import ScoredEntity
+
+    entity_factory = _entity_row_factory(cursor)
+    columns = [column.name for column in cursor.description]
+    score_index = columns.index("similarity")
+
+    def make_row(values):
+        return ScoredEntity(entity=entity_factory(values), similarity=max(-1.0, min(1.0, values[score_index])))
+
+    return make_row
+
+
 class PostgresEntityBackend(BaseEntityBackend):
     supports_atomic_writes = True
     _conn: psycopg.Connection
@@ -422,6 +435,9 @@ class PostgresEntityBackend(BaseEntityBackend):
 
     # ── search / delete ──────────────────────────────────────────────
 
+    def _search_scored_impl(self, namespace_id, query, filters, limit):
+        return self._search_entities_impl(namespace_id, query, filters, limit, _serving_only=True, _scored=True)
+
     def _search_serving_entities(self, namespace_id, query, filters, limit):
         return self._search_entities_impl(namespace_id, query, filters, limit, _serving_only=True)
 
@@ -433,6 +449,7 @@ class PostgresEntityBackend(BaseEntityBackend):
         limit: int = 10,
         *,
         _serving_only: bool = False,
+        _scored: bool = False,
     ) -> list[RecordedEntity]:
         self._validate_namespace(namespace_id)
         table = self._table_name(namespace_id)
@@ -490,8 +507,17 @@ class PostgresEntityBackend(BaseEntityBackend):
                 "SELECT id, type, content, created_at, metadata FROM {table} WHERE {where} ORDER BY " + distance + " LIMIT %s"
             ).format(table=sql.Identifier(table), where=where_clause)
             query_params = params + [str(query_embedding), limit]
+            if _scored:
+                # Exact ranking within the authorized, verified population.
+                stmt = sql.SQL(
+                    "SELECT id, type, content, created_at, metadata, "
+                    "1 - (embedding <=> %s::vector) AS similarity FROM {table} "
+                    "WHERE {where} AND embedding IS NOT NULL "
+                    "ORDER BY (embedding <=> %s::vector) + 0, id LIMIT %s"
+                ).format(table=sql.Identifier(table), where=where_clause)
+                query_params = [str(query_embedding)] + params + [str(query_embedding), limit]
 
-        with self.conn.cursor(row_factory=_entity_row_factory) as cur:
+        with self.conn.cursor(row_factory=_scored_row_factory if _scored else _entity_row_factory) as cur:
             with telemetry_operation("evolve.db.search", namespace_id=namespace_id):
                 cur.execute(stmt, query_params)
                 results: list[RecordedEntity] = cur.fetchall()
