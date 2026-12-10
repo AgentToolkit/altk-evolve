@@ -7,6 +7,7 @@
 [![Documentation](https://shields.io/badge/Official%20Webpage-Documentation-blue)](https://agenttoolkit.github.io/altk-evolve)
 [![arXiv](https://img.shields.io/badge/arXiv-2603.10600-b31b1b)](https://arxiv.org/pdf/2603.10600)
 [![arXiv](https://img.shields.io/badge/arXiv-2609.32091-b31b1b)](https://arxiv.org/abs/2609.32091)
+[![arXiv](https://img.shields.io/badge/arXiv-2611.26361-b31b1b)](https://arxiv.org/abs/2611.26361)
 [![License](https://img.shields.io/github/license/AgentToolkit/altk-evolve)](https://www.apache.org/licenses/LICENSE-2.0)
 ![Stars](https://img.shields.io/github/stars/AgentToolkit/altk-evolve?style=social)
 
@@ -36,6 +37,8 @@ These are separate benchmark experiments with different metrics, models, and mem
 Research, releases, and practical findings from the Evolve team.
 
 <!-- BEGIN LATEST-UPDATES (generated; edit includes/latest-updates.md then run scripts/sync_latest_updates.py) -->
+- **2026-11-19** · Paper — **[How Much Should an Agent Remember? Deployment Lessons from Self-Distilled Memory for LLM Agents](https://arxiv.org/abs/2611.26361)**
+  Lessons from building, measuring, and productizing Evolve's guideline memory, including why the right amount of memory depends on the model (accepted as an oral paper at [IAAI 2027](https://aaai.org/conference/iaai/iaai-27/)).
 - **2026-10-20** · Article — **[ALTK-Evolve: How learned memory tops the τ²-bench leaderboard on customer service tasks without a frontier model](https://huggingface.co/blog/ibm-research/altk-evolve-bc)**
   Learned guidelines raise GPT-4.1's held-out retail Pass^4 from 57.5% to 67.5%; the article also compares pending custom submissions with an October 12 leaderboard snapshot.
 - **2026-09-25** · Paper — **[Memory as Middleware for Self-Improving AI Agents](https://arxiv.org/abs/2609.32091)**
