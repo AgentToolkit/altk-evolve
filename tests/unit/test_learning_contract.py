@@ -274,3 +274,31 @@ def test_unsupported_assessment_cached_until_version_or_claim_changes():
     entity.content = "Changed candidate"
     service._assess(None, entity, support, snapshot=snapshot)
     assert service.judge.assess.call_count == 3
+
+
+def test_conversation_url_is_optional_navigation_metadata():
+    fields = dict(source_id="s", conversation_id="c", event_ids=["e"], source_revision="1", content_digest="a" * 64, source_ref="r")
+    legacy = EvidenceReference(**fields)
+    assert "conversation_url" not in legacy.model_dump(mode="json")
+    linked = EvidenceReference(**fields, conversation_url="https://agent.example/chats/c?turn=4#message")
+    assert EvidenceReference.model_validate_json(linked.model_dump_json()).conversation_url == linked.conversation_url
+    assert linked.content_digest == legacy.content_digest
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "file:///tmp/a",
+        "//agent.example/c",
+        "https://user:secret@agent.example/c",
+        "https://agent.example/\nc",
+        "https://agent.example/\\c",
+    ],
+)
+def test_conversation_url_rejects_non_navigation_urls(url):
+    from altk_evolve.learning.models import validate_conversation_url
+
+    with pytest.raises(ValueError):
+        validate_conversation_url(url)

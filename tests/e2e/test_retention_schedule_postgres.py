@@ -52,7 +52,16 @@ def test_postgres_concurrent_schedule_claims():
                 assert sum(claim is not None for claim in claims) == 1
                 assert store.jobs("b") == []
                 assert store.dispatch("a", "daily", due + dt.timedelta(minutes=1)) is None
-                assert store.acknowledge_interrupted("a", job)
+                from altk_evolve.retention.service import RetentionService, RetentionError
+                service = RetentionService(client, "a", store=store)
+                assert service.cancel_job(job)["cancellation_requested"]
+                assert service.get_job(job)["status"] == "cancelling"
+                with pytest.raises(RetentionError):
+                    service.recover_job(job, worker_stopped=False)
+                with pytest.raises(RetentionError):
+                    RetentionService(client, "a", agent_id="foreign", store=store).get_job(job)
+                assert service.recover_job(job, worker_stopped=True)["acknowledged"]
+                assert service.get_job(job)["status"] == "interrupted"
                 assert store.dispatch("a", "daily", due + dt.timedelta(minutes=1))
         finally:
             admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

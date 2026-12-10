@@ -1079,13 +1079,30 @@ def _search_facts_with_fallback(
 @mcp.tool()
 @traced("evolve.mcp.retrieve_user_facts")
 def retrieve_user_facts(
-    user_id: str, query: str | None = None, limit: int = 5, namespace_id: str | None = None, agent_id: str | None = None
+    user_id: str,
+    query: str | None = None,
+    limit: int = 5,
+    namespace_id: str | None = None,
+    agent_id: str | None = None,
+    include_scores: bool = False,
+    min_similarity: float | None = None,
 ) -> str:
     """Retrieve facts for the exact namespace/user pair without crossing users.
 
     Only legacy calls omitting namespace_id retain the default-user fallback.
     Reads of absent namespaces return no facts without creating a namespace.
+    include_scores opts into query-based cosine scores (not confidence).
+    min_similarity also enables scored mode and rejects weaker matches without
+    unqueried/default-user fallback. Both require a nonblank query; limit is a ceiling.
+    Omitting both options preserves legacy behavior. Scored mode requires a supporting backend.
     """
+    if include_scores or min_similarity is not None:
+        import math
+
+        if not query or not query.strip():
+            raise ValueError("Scored retrieval requires a nonblank query")
+        if min_similarity is not None and (not math.isfinite(min_similarity) or not -1 <= min_similarity <= 1):
+            raise ValueError("min_similarity must be finite and between -1 and 1")
     if namespace_id is not None and (not namespace_id.strip() or not user_id.strip()):
         return json.dumps({"error": "namespace_id and user_id must be nonblank"})
     allow_default_user = namespace_id is None
@@ -1101,10 +1118,20 @@ def retrieve_user_facts(
                 "entity_ids": [],
                 "entity_revisions": {},
                 "attribution": "retrieved",
+                **({"similarity_metric": "cosine", "entity_scores": {}} if include_scores or min_similarity is not None else {}),
             }
         )
 
-    facts = _search_facts_with_fallback(namespace_id, user_id, query, limit, allow_default_user=allow_default_user, agent_id=agent_id)
+    scored = include_scores or min_similarity is not None
+    matches = []
+    if scored:
+        filters = {"type": "fact", "metadata.user_id": user_id}
+        if agent_id is not None:
+            filters["metadata.agent_id"] = agent_id
+        matches = get_client().search_entities_scored(namespace_id, query, filters, limit, min_similarity)
+        facts = [match.entity for match in matches]
+    else:
+        facts = _search_facts_with_fallback(namespace_id, user_id, query, limit, allow_default_user=allow_default_user, agent_id=agent_id)
     categories = categorize_facts(facts)
     matched_count = sum(len(items) for items in categories.values())
 
@@ -1117,6 +1144,7 @@ def retrieve_user_facts(
             "entity_ids": [fact.id for fact in facts],
             "entity_revisions": {fact.id: content_revision(fact) for fact in facts},
             "attribution": "retrieved",
+            **({"similarity_metric": "cosine", "entity_scores": {m.entity.id: m.similarity for m in matches}} if scored else {}),
         }
     )
 
