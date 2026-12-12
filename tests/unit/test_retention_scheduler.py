@@ -127,6 +127,56 @@ def test_start_deadline_checked_again_at_claim(store):
     assert store.jobs("a")[0]["status"] == "missed"
 
 
+@pytest.mark.parametrize("concurrency", ["Allow", "Forbid", "Replace"])
+def test_disabled_policy_skips_dispatch_without_backlog_or_cross_namespace_changes(store, concurrency):
+    for namespace in ("a", "b"):
+        store.put(namespace, "daily", definition(concurrency), "alice", expected_revision=0, now=START)
+    store.update_policy("a", "p", None, False)
+    # More than 100 missed ticks normally blocks dispatch until intervention.
+    now = START + dt.timedelta(minutes=150)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(lambda _: store.dispatch("a", "daily", now), range(4))) == [None] * 4
+    assert store.jobs("a") == []
+    assert store.get("a", "daily")["last_schedule_at"] == now.isoformat()
+    assert store.get("a", "daily")["condition"] is None
+    assert store.dispatch("b", "daily", START + dt.timedelta(minutes=1))
+    store.update_policy("a", "p", None, True)
+    assert store.dispatch("a", "daily", now) is None
+    assert store.dispatch("a", "daily", now + dt.timedelta(minutes=1))
+    assert len(store.jobs("a")) == 1
+
+
+def test_policy_disabled_after_dispatch_cancels_queued_work_before_execution(client, store):
+    client.update_entities("a", [Entity(type="fact", content="keep", metadata={"agent_id": "agent-a"})], False)
+    store.put("a", "daily", definition(), "alice", expected_revision=0, now=START)
+    job_id = store.dispatch("a", "daily", START + dt.timedelta(minutes=1))
+    job = store.jobs("a")[0]
+    store.update_policy("a", "p", None, False)
+    scheduler = RetentionScheduler(client)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: scheduler.execute(job), range(4)))
+    cancelled = store.jobs("a")[0]
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["finished_at"]
+    assert cancelled["worker_id"] is None
+    assert cancelled["error"] is None
+    assert store.get_run(namespace_id="a", run_id=job_id) is None
+    assert [entity.content for entity in client.scan_entities("a")] == ["keep"]
+    store.update_policy("a", "p", None, True)
+    scheduler.execute(job)
+    assert store.jobs("a")[0]["status"] == "cancelled"
+
+
+def test_disabled_policy_does_not_replace_a_running_job(store):
+    store.put("a", "daily", definition("Replace"), "alice", expected_revision=0, now=START)
+    job_id = store.dispatch("a", "daily", START + dt.timedelta(minutes=1))
+    assert store.claim("a", job_id, "worker", START + dt.timedelta(minutes=1))
+    store.update_policy("a", "p", None, False)
+    assert store.dispatch("a", "daily", START + dt.timedelta(minutes=2)) is None
+    assert not store.cancelled("a", job_id, "worker")
+    assert store.jobs("a")[0]["status"] == "running"
+
+
 def test_worker_uses_policy_agent_scope_and_persists_history(client, store, monkeypatch):
     from unittest.mock import Mock
     from altk_evolve.retention import scheduler as scheduler_module
