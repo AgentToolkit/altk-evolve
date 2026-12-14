@@ -65,7 +65,7 @@ def _global_options(
         typer.Option(
             "--local",
             help="Use one home directory: settings from <home>/config.env, data and database under <home>. "
-            "Give it before the command, as `evolve --local entities list ...`.",
+            "Give it before the command, as `evolve --local entities list ...`. On whenever $EVOLVE_HOME is set.",
         ),
     ] = False,
     home: Annotated[

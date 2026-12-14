@@ -78,7 +78,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Run for one user on this machine, from a home directory: settings from <home>/config.env, "
             "data and database under <home>, retrieval injection, telemetry off. Settings already in the "
-            "environment win."
+            "environment win. On whenever $EVOLVE_HOME is set."
         ),
     )
     parser.add_argument(

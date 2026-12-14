@@ -38,7 +38,21 @@ If `EVOLVE_*_MODEL` are unset, set `EVOLVE_MODEL_NAME` to control all Evolve LLM
 ## Running locally (`--local`)
 
 `evolve-mcp --local` and `evolve --local` run Evolve for one user on this machine, from one home
-directory: `--home DIR`, else `$EVOLVE_HOME`, else `~/.evolve`. Without `--local`, nothing changes.
+directory: `--home DIR`, else `$EVOLVE_HOME`, else `~/.evolve`.
+
+Setting `EVOLVE_HOME` turns `--local` on as well, so one line in a shell profile saves giving the
+flag to every command. An agent started from that shell passes it on to the MCP servers it starts;
+an app started another way, such as an IDE opened from the dock, doesn't read the profile, so
+give its MCP config `--local` or the variable.
+
+```bash
+export EVOLVE_HOME=~/.evolve
+evolve serve --transport sse     # the same as evolve --local serve --transport sse
+```
+
+Nothing else in Evolve reads `EVOLVE_HOME`. To run one command without the preset while it is set,
+unset it for that command: `env -u EVOLVE_HOME evolve …`. Without `--local` or `EVOLVE_HOME`,
+nothing changes.
 
 | | With `--local` |
 |---|---|
@@ -52,7 +66,8 @@ A variable already set in the environment wins over `config.env`, and `config.en
 these defaults. At startup the server prints its home directory, settings file, data, database,
 injection mode, model and proxy to stderr (never a credential's value), with warnings for a
 settings file others can read, a local proxy, and missing model credentials. Give `--local` to
-`evolve` before the command: `evolve --local entities list <namespace>`.
+`evolve` before the command: `evolve --local entities list <namespace>`. With `EVOLVE_HOME` set,
+leave it out: `evolve entities list <namespace>`.
 
 `evolve serve` runs the same server as `evolve-mcp`, with the same options; `evolve-mcp` stays the
 command MCP clients launch.

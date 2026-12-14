@@ -4,8 +4,8 @@ Evolve reads its settings from the environment (and ``EVOLVE_*`` ones from a ``.
 working directory), and its defaults put data where it is started: ``evolve_data`` and
 ``entities.sqlite.db`` are relative paths. Running it as a long-lived local server, and reviewing
 what it learned with the ``evolve`` CLI, therefore needed the same environment, the same working
-directory and absolute paths in both. ``--local`` (on ``evolve-mcp`` and ``evolve``) replaces that
-with:
+directory and absolute paths in both. ``--local`` (on ``evolve-mcp`` and ``evolve``, and on whenever
+``$EVOLVE_HOME`` is set) replaces that with:
 
 - a home directory: ``--home``, else ``$EVOLVE_HOME``, else ``~/.evolve``;
 - one settings file, ``<home>/config.env``, loaded into the process environment, so it can hold the
@@ -113,9 +113,17 @@ def apply_local(home: str | os.PathLike[str] | None = None, environ: MutableMapp
         if key not in environ:
             environ[key] = value
             setup.defaults[key] = value
-    # So anything started from here, and a later `evolve --local`, uses the same home.
+    # So anything started from here runs locally too, from the same home (see local_from_environment).
     environ[HOME_ENV] = str(root)
     return setup
+
+
+def local_from_environment(environ: MutableMapping[str, str] | None = None) -> bool:
+    """Whether ``$EVOLVE_HOME`` is set (to anything but blanks), which turns ``--local`` on: one line
+    in a shell profile, ``export EVOLVE_HOME=~/.evolve``, then saves giving the flag to every
+    command. Nothing else in Evolve reads ``EVOLVE_HOME``."""
+    environ = os.environ if environ is None else environ
+    return bool(environ.get(HOME_ENV, "").strip())
 
 
 def apply_proxy(environ: MutableMapping[str, str] | None = None) -> str | None:
@@ -263,9 +271,9 @@ def _server_local_options(argv: list[str]) -> tuple[bool, str | None]:
 
 
 def _apply(local: bool, home: str | None) -> tuple[LocalSetup | None, bool]:
-    """Apply --local, then EVOLVE_PROXY, which may come from the settings file; return the setup,
-    and whether EVOLVE_PROXY was set, since applying it removes it."""
-    setup = apply_local(home) if local else None
+    """Apply --local, given or implied by $EVOLVE_HOME, then EVOLVE_PROXY, which may come from the
+    settings file; return the setup, and whether EVOLVE_PROXY was set, since applying it removes it."""
+    setup = apply_local(home) if local or local_from_environment() else None
     chosen = bool(os.environ.get(PROXY_ENV, "").strip())
     try:
         apply_proxy()

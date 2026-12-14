@@ -249,6 +249,48 @@ def test_evolve_mcp_takes_local_anywhere(argv, expected):
     assert local._server_local_options(argv) == expected
 
 
+# --- A set EVOLVE_HOME turns --local on ---------------------------------------------------------------
+
+
+def _without_evolve_settings() -> None:
+    for key in [k for k in os.environ if k.startswith("EVOLVE_")]:
+        del os.environ[key]
+
+
+@pytest.mark.parametrize(("value", "expected"), [("/h", True), ("~/.evolve", True), ("", False), ("  ", False)])
+def test_only_a_non_blank_evolve_home_turns_local_on(value, expected):
+    assert local.local_from_environment({local.HOME_ENV: value}) is expected
+    assert local.local_from_environment({}) is False
+
+
+def test_a_set_evolve_home_turns_local_on_for_the_cli_and_the_server(home, restore_environ, capsys):
+    _without_evolve_settings()
+    os.environ[local.HOME_ENV] = str(home)
+    setup = local.prepare_cli(["entities", "list", "cortex"])
+    assert setup is not None and setup.home == home
+    assert os.environ["EVOLVE_DATA_DIR"] == str(home / "data")
+    _without_evolve_settings()
+    os.environ[local.HOME_ENV] = str(home)
+    local.prepare_server(["--transport", "sse"])
+    assert f"Evolve home: {home}" in capsys.readouterr().err
+
+
+def test_home_wins_over_evolve_home(home, tmp_path, restore_environ):
+    _without_evolve_settings()
+    os.environ[local.HOME_ENV] = str(tmp_path / "other")
+    setup = local.prepare_cli(["--home", str(home), "entities", "list"])
+    assert setup is not None and setup.home == home
+
+
+def test_a_blank_evolve_home_changes_nothing(restore_environ, capsys):
+    _without_evolve_settings()
+    os.environ[local.HOME_ENV] = ""
+    assert local.prepare_cli(["entities", "list"]) is None
+    assert "EVOLVE_DATA_DIR" not in os.environ
+    assert local.prepare_server(["--transport", "sse"]) is None
+    assert "Evolve home" not in capsys.readouterr().err
+
+
 def _run_python(code: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     clean = {k: v for k, v in os.environ.items() if not k.startswith("EVOLVE_") and k not in local.PROXY_VARS}
     return subprocess.run([sys.executable, "-c", code], cwd=cwd, env={**clean, **env}, capture_output=True, text=True, timeout=120)
@@ -269,6 +311,23 @@ def test_evolves_configuration_reads_the_local_settings(home, tmp_path):
     out = _run_python(code, cwd=tmp_path, env={"HOME": str(tmp_path)})
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout.strip().splitlines()[-1]) == [str(home / "data"), "retrieval", 4, "litellm_proxy/from-file"]
+
+
+def test_a_set_evolve_home_reaches_evolves_configuration(home, tmp_path):
+    """No flag: EVOLVE_HOME alone puts the settings and data in place before the modules load."""
+    write_settings(home, "EVOLVE_MODEL_NAME=litellm_proxy/from-file\n")
+    code = (
+        "import json\n"
+        "from altk_evolve.local import prepare_server\n"
+        "prepare_server(['--transport', 'sse'])\n"
+        "from altk_evolve.config.evolve import evolve_config\n"
+        "from altk_evolve.config.filesystem import filesystem_settings\n"
+        "from altk_evolve.config.llm import llm_settings\n"
+        "print(json.dumps([filesystem_settings.data_dir, evolve_config.injection_mode, llm_settings.guidelines_model]))\n"
+    )
+    out = _run_python(code, cwd=tmp_path, env={"HOME": str(tmp_path), local.HOME_ENV: str(home)})
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == [str(home / "data"), "retrieval", "litellm_proxy/from-file"]
 
 
 def test_evolve_mcp_reports_on_stderr_before_the_server_loads(home, tmp_path):
