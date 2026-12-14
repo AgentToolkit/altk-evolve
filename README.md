@@ -184,7 +184,7 @@ Then, from any directory:
 evolve-mcp --local --transport sse     # or: evolve --local serve --transport sse
 evolve --local entities list evolve    # the CLI sees the same data
 ```
-`--local` keeps the data and database under the home directory whatever the working directory, uses retrieval injection, and prints the settings in effect at startup. A set `EVOLVE_HOME` turns it on too, so with `export EVOLVE_HOME=~/.evolve` in your shell profile the flag can be left out: `evolve serve --transport sse`, `evolve entities list evolve`. See [Running locally](docs/guides/configuration.md#running-locally---local).
+`--local` keeps the data and database under the home directory whatever the working directory, uses retrieval injection, prints the settings in effect at startup, and checks in the background that the model answers. A set `EVOLVE_HOME` turns it on too, so with `export EVOLVE_HOME=~/.evolve` in your shell profile the flag can be left out: `evolve serve --transport sse`, `evolve entities list evolve`. See [Running locally](docs/guides/configuration.md#running-locally---local).
 
 Verify it's running:
 ```bash

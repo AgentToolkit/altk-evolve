@@ -21,6 +21,9 @@ A variable already in the environment wins over the file, and the file wins over
 connections, with or without ``--local``. It exists because an agent routed through a local proxy,
 such as Cortex, passes ``HTTPS_PROXY`` to everything it starts, an MCP server included.
 
+A server started with ``--local`` also checks, in the background, that its models answer, and says
+so on stderr; ``EVOLVE_LLM_CHECK`` turns that on or off, with or without ``--local``.
+
 Both run before anything imports Evolve's configuration: its settings objects are built when their
 modules are imported, so the environment has to be ready first.
 """
@@ -29,9 +32,11 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import stat
 import sys
-from collections.abc import MutableMapping
+import threading
+from collections.abc import Iterable, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -43,6 +48,12 @@ HOOKS_FILE = "evolve.hooks.yaml"
 PROXY_ENV = "EVOLVE_PROXY"
 # Every spelling an HTTP client may read. httpx, requests and botocore read both cases.
 PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")
+LLM_CHECK_ENV = "EVOLVE_LLM_CHECK"
+# Seconds a model has to answer the startup check: long enough for a slow gateway, short enough to
+# report a hung connection while you're still looking at the terminal.
+LLM_CHECK_TIMEOUT = 20.0
+# Variable names whose values are secrets, to keep out of a reported error.
+_SECRET_NAME = re.compile(r"(API_?KEY|TOKEN|SECRET|PASSWORD)", re.IGNORECASE)
 
 # The credentials LiteLLM reads for a model's provider, by the model string's prefix, for the
 # missing-credentials warning. Not exhaustive: a prefix that isn't here gets no warning.
@@ -237,6 +248,107 @@ def report(setup: LocalSetup | None, environ: MutableMapping[str, str] | None = 
     lines.append(f"  proxy: {effective_proxy(environ) or 'none (direct)'}")
     lines += [f"warning: {w}" for w in ((setup.warnings if setup else []) + startup_warnings(environ, proxy_chosen))]
     return lines
+
+
+def llm_check_enabled(environ: MutableMapping[str, str] | None = None) -> bool:
+    """Whether a starting server checks that its models answer. ``EVOLVE_LLM_CHECK`` decides when
+    it is set (``false``, ``0``, ``no``, ``off``, ``f`` and ``n`` turn it off, as they do Evolve's
+    other switches; anything else, on). Otherwise it is on with ``--local``, which sets
+    ``$EVOLVE_HOME``, and off without."""
+    environ = os.environ if environ is None else environ
+    raw = environ.get(LLM_CHECK_ENV, "").strip().lower()
+    if raw:
+        return raw not in ("false", "0", "no", "off", "f", "n")
+    return local_from_environment(environ)
+
+
+def check_models(
+    models: Iterable[str], custom_llm_provider: str | None = None, environ: MutableMapping[str, str] | None = None
+) -> list[str]:
+    """Send each of ``models``, once each, one small request the way Evolve's LLM calls go: with
+    ``custom_llm_provider``, and through the proxy the environment sets. Return a line for each:
+    how long it took to answer, or a warning saying why it didn't.
+
+    Each request carries a random word, so a gateway that caches replies has to reach the model
+    rather than answer from its cache. No retries, and a timeout of ``LLM_CHECK_TIMEOUT``."""
+    import time
+    import uuid
+
+    import litellm
+
+    environ = os.environ if environ is None else environ
+    proxy = effective_proxy(environ)
+    via = f" through the proxy {proxy}" if proxy else ""
+    lines = []
+    for model in dict.fromkeys(m for m in models if m):
+        started = time.monotonic()
+        try:
+            litellm.completion(
+                model=model,
+                messages=[{"role": "user", "content": f"Reply with the word OK. (check {uuid.uuid4().hex[:12]})"}],
+                custom_llm_provider=custom_llm_provider,
+                max_tokens=16,
+                timeout=LLM_CHECK_TIMEOUT,
+                num_retries=0,
+            )
+        except Exception as exc:
+            lines.append(f"warning: LLM check: {model} did not answer{via} ({time.monotonic() - started:.1f} s): {_brief(exc, environ)}")
+        else:
+            lines.append(f"LLM check: {model} answered{via} in {time.monotonic() - started:.1f} s")
+    return lines
+
+
+def _brief(exc: BaseException, environ: MutableMapping[str, str]) -> str:
+    """``exc`` in one line, at most 300 characters: without LiteLLM's repetition, with the error it
+    started from when that says more (LiteLLM's "Connection error." hides, say, a certificate that
+    didn't verify), and with any credential's value taken out, since a provider's error may quote
+    the key it was given."""
+    name = type(exc).__name__
+    text = " ".join(str(exc).split())
+    # "litellm.AuthenticationError: AuthenticationError: OpenAIException - ..." and a closing
+    # "Handle with `litellm.InternalServerError`."
+    text = re.sub(r"^litellm\.(\w+): (?:\1: )?", r"\1: ", text)
+    text = re.sub(r"\s*Handle with `litellm\.\w+`\.?$", "", text)
+    if not text.startswith(name):
+        text = f"{name}: {text}" if text else name
+    root, seen = exc, {id(exc)}
+    while True:
+        nxt = root.__cause__ if root.__cause__ is not None else (None if root.__suppress_context__ else root.__context__)
+        if nxt is None or id(nxt) in seen:
+            break
+        root = nxt
+        seen.add(id(root))
+    detail = " ".join(str(root).split())
+    if root is not exc and detail and detail not in text:
+        text = f"{text.rstrip('.')}. Caused by {type(root).__name__}: {detail}"
+    secrets = {v for k, v in environ.items() if _SECRET_NAME.search(k) and len(v.strip()) >= 6}
+    secrets |= {environ[k] for keys in _PROVIDER_CREDENTIALS.values() for k in keys if len(environ.get(k, "").strip()) >= 6}
+    for value in sorted(secrets, key=len, reverse=True):
+        text = text.replace(value, "<redacted>")
+    return text if len(text) <= 300 else text[:299] + "…"
+
+
+def start_llm_check(environ: MutableMapping[str, str] | None = None) -> threading.Thread | None:
+    """If ``llm_check_enabled``, check Evolve's models (``check_models``) in a background thread, so
+    the server doesn't wait for them, and print what it finds to stderr: over stdio, stdout is the
+    MCP channel. Returns the thread, or None when the check is off."""
+    if not llm_check_enabled(environ):
+        return None
+    thread = threading.Thread(target=_run_llm_check, args=(environ,), name="evolve-llm-check", daemon=True)
+    thread.start()
+    return thread
+
+
+def _run_llm_check(environ: MutableMapping[str, str] | None) -> None:
+    try:
+        from altk_evolve.config.llm import llm_settings
+
+        models = (llm_settings.guidelines_model, llm_settings.conflict_resolution_model, llm_settings.fact_extraction_model)
+        lines = check_models(models, llm_settings.custom_llm_provider, environ)
+    except Exception as exc:  # the check reports; it never takes the server down
+        lines = [f"warning: LLM check could not run: {_brief(exc, os.environ if environ is None else environ)}"]
+    for line in lines:
+        print(line, file=sys.stderr, flush=True)
 
 
 def parse_local_options(argv: list[str]) -> tuple[bool, str | None]:

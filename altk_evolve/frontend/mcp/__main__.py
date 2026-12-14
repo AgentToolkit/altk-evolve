@@ -19,7 +19,10 @@ if __name__ == "__main__":
 
     prepare_server(sys.argv[1:])
 
+import litellm  # noqa: E402
+
 from altk_evolve.frontend.mcp.mcp_server import app, get_client, mcp  # noqa: E402
+from altk_evolve.local import start_llm_check  # noqa: E402
 from altk_evolve.frontend.mcp.http_transport import create_resilient_sse_app  # noqa: E402
 from altk_evolve.retention.scheduler import retention_runtime  # noqa: E402
 
@@ -217,6 +220,11 @@ def main(argv: list[str] | None = None):
     at the top of this module under ``python -m``); here they are only parsed.
     """
     args = _build_parser().parse_args(argv)
+
+    # LiteLLM prints a banner to stdout whenever a request fails, and over stdio stdout is the MCP
+    # channel. The failure itself still reaches the logs, as an exception.
+    litellm.suppress_debug_info = True
+    start_llm_check()
 
     try:
         with retention_runtime(get_client()):

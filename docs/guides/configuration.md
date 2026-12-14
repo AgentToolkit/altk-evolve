@@ -65,9 +65,24 @@ nothing changes.
 A variable already set in the environment wins over `config.env`, and `config.env` wins over
 these defaults. At startup the server prints its home directory, settings file, data, database,
 injection mode, model and proxy to stderr (never a credential's value), with warnings for a
-settings file others can read, a local proxy, and missing model credentials. Give `--local` to
-`evolve` before the command: `evolve --local entities list <namespace>`. With `EVOLVE_HOME` set,
-leave it out: `evolve entities list <namespace>`.
+settings file others can read, a local proxy, and missing model credentials.
+
+The server also checks, in the background, that its models answer: it sends each model it is
+configured with (the guidelines, conflict resolution and fact extraction models, each once) one
+small request, through the same proxy as its other calls, and prints a line for each to stderr:
+
+```text
+LLM check: litellm_proxy/my-model answered in 1.0 s
+warning: LLM check: litellm_proxy/my-model did not answer (0.4 s): InternalServerError: Litellm_proxyException - Connection error. Caused by ConnectError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate
+```
+
+A failure names the error it started from, with any credential's value taken out, and the server
+keeps running. Each request carries a random word, so a gateway that caches replies can't answer
+it from its cache. `EVOLVE_LLM_CHECK=false` turns the check off; `EVOLVE_LLM_CHECK=true` turns it
+on for a server started without `--local`.
+
+Give `--local` to `evolve` before the command: `evolve --local entities list <namespace>`. With
+`EVOLVE_HOME` set, leave it out: `evolve entities list <namespace>`.
 
 `evolve serve` runs the same server as `evolve-mcp`, with the same options; `evolve-mcp` stays the
 command MCP clients launch.
@@ -122,6 +137,7 @@ All configuration variables are prefixed with `EVOLVE_`.
 | `EVOLVE_CUSTOM_LLM_PROVIDER` | LiteLLM provider (use `openai` for OpenAI-compatible endpoints). Defaults to `openai` whenever `OPENAI_API_KEY` or `OPENAI_BASE_URL` is set, even if you never set this variable yourself — see the [consistency guide](guidelines.md#choosing-a-consistency-method) for a case where that implicit default causes misrouting | `openai` if `OPENAI_API_KEY`/`OPENAI_BASE_URL` is set, else `None` |
 | `EVOLVE_EMBEDDING_MODEL` | Embedding model                                                               | `sentence-transformers/all-MiniLM-L6-v2` |
 | `EVOLVE_DASHBOARD` | `evolve-mcp` over stdio only: also serve the Web UI and REST API on `127.0.0.1:8000`, which has no authentication. Read as a boolean like the other `EVOLVE_` switches: `false`, `0`, `no`, `off`, `f` or `n` turns it off. An unrecognised value also turns it off and logs a warning; an empty or whitespace-only value counts as unset, so it does not override `.env`. `--dashboard` / `--no-dashboard` on the command line take precedence | `true` |
+| `EVOLVE_LLM_CHECK` | When a server starts, check in the background that its models answer, and print the result to stderr — see [Running locally](#running-locally---local). `false`, `0`, `no`, `off`, `f` or `n` turns it off; any other value, on | on with `--local` or `EVOLVE_HOME`, else off |
 
 ### Trajectory limits
 

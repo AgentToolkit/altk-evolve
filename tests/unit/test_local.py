@@ -371,3 +371,171 @@ def test_only_evolve_serve_prints_the_server_report(home, restore_environ, capsy
     assert "can be read by other users" in listing and "Evolve home" not in listing
     local.prepare_cli(["--home", str(home), "serve"])
     assert f"Evolve home: {home}" in capsys.readouterr().err
+
+
+# --- The startup LLM check ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({}, False),
+        ({"EVOLVE_HOME": "/h"}, True),
+        ({"EVOLVE_HOME": "/h", "EVOLVE_LLM_CHECK": "false"}, False),
+        ({"EVOLVE_HOME": "/h", "EVOLVE_LLM_CHECK": " Off "}, False),
+        ({"EVOLVE_HOME": "/h", "EVOLVE_LLM_CHECK": "0"}, False),
+        ({"EVOLVE_HOME": "/h", "EVOLVE_LLM_CHECK": "n"}, False),
+        ({"EVOLVE_HOME": "/h", "EVOLVE_LLM_CHECK": "F"}, False),
+        ({"EVOLVE_LLM_CHECK": "true"}, True),
+        ({"EVOLVE_LLM_CHECK": "1"}, True),
+        ({"EVOLVE_HOME": "/h", "EVOLVE_LLM_CHECK": "  "}, True),
+    ],
+)
+def test_the_llm_check_is_on_with_local_unless_evolve_llm_check_says_otherwise(environ, expected):
+    assert local.llm_check_enabled(environ) is expected
+
+
+@pytest.fixture
+def requests_sent(monkeypatch) -> list[dict]:
+    """Stand in for litellm.completion: record each request, and answer it."""
+    import litellm
+
+    sent: list[dict] = []
+    monkeypatch.setattr(litellm, "completion", lambda **kwargs: sent.append(kwargs) or object())
+    return sent
+
+
+def test_the_check_sends_each_model_one_small_request(requests_sent):
+    lines = local.check_models(["m/a", "m/a", "", "m/b"], custom_llm_provider="openai", environ={})
+    assert [r["model"] for r in requests_sent] == ["m/a", "m/b"]
+    assert all(r["custom_llm_provider"] == "openai" for r in requests_sent)
+    assert all(r["timeout"] == local.LLM_CHECK_TIMEOUT and r["num_retries"] == 0 and r["max_tokens"] == 16 for r in requests_sent)
+    assert [line.split(" in ")[0] for line in lines] == ["LLM check: m/a answered", "LLM check: m/b answered"]
+
+
+def test_each_check_request_is_new_to_a_caching_gateway(requests_sent):
+    local.check_models(["m/a"], environ={})
+    local.check_models(["m/a"], environ={})
+    first, second = (r["messages"][0]["content"] for r in requests_sent)
+    assert first != second
+
+
+def test_the_check_says_which_proxy_it_went_through(requests_sent):
+    (line,) = local.check_models(["m/a"], environ={"HTTPS_PROXY": "http://127.0.0.1:47601"})
+    assert line.startswith("LLM check: m/a answered through the proxy http://127.0.0.1:47601 in ")
+
+
+def test_a_model_that_does_not_answer_is_a_warning_in_one_short_line(monkeypatch):
+    import litellm
+
+    def refuse(**kwargs):
+        raise litellm.AuthenticationError(
+            message="AuthenticationError: OpenAIException - Incorrect API key provided.\n  See the docs." + " x" * 400,
+            llm_provider="openai",
+            model=kwargs["model"],
+        )
+
+    monkeypatch.setattr(litellm, "completion", refuse)
+    (line,) = local.check_models(["gpt-4o"], environ={})
+    assert line.startswith("warning: LLM check: gpt-4o did not answer (")
+    assert "s): AuthenticationError: OpenAIException - Incorrect API key provided. See the docs." in line
+    assert "litellm." not in line and "\n" not in line
+    assert len(line.split("): ", 1)[1]) == 300
+
+
+def test_a_reported_error_never_shows_a_credential(monkeypatch):
+    import litellm
+
+    def refuse(**kwargs):
+        raise litellm.InternalServerError(
+            message="Bad key sk-secret-123456 for my-gateway-token-abcdef. Handle with `litellm.InternalServerError`.",
+            llm_provider="litellm_proxy",
+            model=kwargs["model"],
+        )
+
+    monkeypatch.setattr(litellm, "completion", refuse)
+    environ = {"OPENAI_API_KEY": "sk-secret-123456", "MY_GATEWAY_TOKEN": "my-gateway-token-abcdef", "EVOLVE_MODEL_NAME": "m/a"}
+    (line,) = local.check_models(["m/a"], environ=environ)
+    assert "sk-secret-123456" not in line and "my-gateway-token-abcdef" not in line
+    assert line.endswith("InternalServerError: Bad key <redacted> for <redacted>.")
+
+
+def test_an_error_that_is_not_litellms_is_named(monkeypatch):
+    import litellm
+
+    def boom(**kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr(litellm, "completion", boom)
+    (line,) = local.check_models(["m/a"], environ={})
+    assert line.endswith("): TimeoutError")
+
+
+def test_the_server_check_runs_in_the_background_and_reports_on_stderr(monkeypatch, requests_sent, capsys):
+    from altk_evolve.config.llm import llm_settings
+
+    monkeypatch.setattr(llm_settings, "guidelines_model", "m/guidelines")
+    monkeypatch.setattr(llm_settings, "conflict_resolution_model", "m/other")
+    monkeypatch.setattr(llm_settings, "fact_extraction_model", "m/guidelines")
+    monkeypatch.setattr(llm_settings, "custom_llm_provider", None)
+    thread = local.start_llm_check({"EVOLVE_HOME": "/h"})
+    assert thread is not None and thread.daemon
+    thread.join(timeout=10)
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert [line.split(" in ")[0] for line in err.splitlines()] == ["LLM check: m/guidelines answered", "LLM check: m/other answered"]
+
+
+def test_the_server_check_reports_when_it_cannot_run(monkeypatch, capsys):
+    import litellm
+
+    monkeypatch.setattr(local, "check_models", lambda *a, **k: (_ for _ in ()).throw(ImportError("no litellm")))
+    monkeypatch.setattr(litellm, "completion", lambda **k: pytest.fail("no request expected"))
+    local.start_llm_check({"EVOLVE_LLM_CHECK": "true"}).join(timeout=10)
+    assert capsys.readouterr().err == "warning: LLM check could not run: ImportError: no litellm\n"
+
+
+def test_the_server_check_does_nothing_when_off(requests_sent):
+    assert local.start_llm_check({"EVOLVE_HOME": "/h", "EVOLVE_LLM_CHECK": "false"}) is None
+    assert requests_sent == []
+
+
+def test_a_reported_error_names_the_error_it_started_from(monkeypatch):
+    import litellm
+
+    class ConnectError(Exception):
+        """Stands in for httpx's, whose message is the one worth reporting."""
+
+    def refuse(**kwargs):
+        try:
+            try:
+                raise ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+            except ConnectError as exc:
+                raise ConnectionError("Connection error.") from exc
+        except ConnectionError as exc:
+            raise litellm.InternalServerError(
+                message="InternalServerError: Litellm_proxyException - Connection error.",
+                llm_provider="litellm_proxy",
+                model=kwargs["model"],
+            ) from exc
+
+    monkeypatch.setattr(litellm, "completion", refuse)
+    (line,) = local.check_models(["m/a"], environ={})
+    assert line.endswith(
+        "InternalServerError: Litellm_proxyException - Connection error. "
+        "Caused by ConnectError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"
+    )
+
+
+def test_a_cause_already_in_the_message_is_not_repeated(monkeypatch):
+    import litellm
+
+    def refuse(**kwargs):
+        try:
+            raise ValueError("Incorrect API key provided.")
+        except ValueError as exc:
+            raise RuntimeError("Upstream said: Incorrect API key provided.") from exc
+
+    monkeypatch.setattr(litellm, "completion", refuse)
+    (line,) = local.check_models(["m/a"], environ={})
+    assert line.endswith("): RuntimeError: Upstream said: Incorrect API key provided.")
