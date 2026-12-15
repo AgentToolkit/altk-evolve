@@ -401,7 +401,12 @@ def requests_sent(monkeypatch) -> list[dict]:
     import litellm
 
     sent: list[dict] = []
-    monkeypatch.setattr(litellm, "completion", lambda **kwargs: sent.append(kwargs) or object())
+
+    def completion(**kwargs):
+        sent.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(litellm, "completion", completion)
     return sent
 
 
