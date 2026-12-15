@@ -459,7 +459,11 @@ def test_a_reported_error_never_shows_a_credential(monkeypatch):
         )
 
     monkeypatch.setattr(litellm, "completion", refuse)
-    environ = {"OPENAI_API_KEY": "sk-secret-123456", "MY_GATEWAY_TOKEN": "my-gateway-token-abcdef", "EVOLVE_MODEL_NAME": "m/a"}
+    environ = {
+        "OPENAI_API_KEY": "sk-secret-123456",  # pragma: allowlist secret
+        "MY_GATEWAY_TOKEN": "my-gateway-token-abcdef",  # pragma: allowlist secret
+        "EVOLVE_MODEL_NAME": "m/a",
+    }
     (line,) = local.check_models(["m/a"], environ=environ)
     assert "sk-secret-123456" not in line and "my-gateway-token-abcdef" not in line
     assert line.endswith("InternalServerError: Bad key <redacted> for <redacted>.")
