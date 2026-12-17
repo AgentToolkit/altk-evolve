@@ -6,6 +6,7 @@ import logging
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
 from altk_evolve.backend.writes import PreparedWrites
+from altk_evolve.backend.commit_guard import CommitGuard
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -123,8 +124,23 @@ class BaseEntityBackend(ABC):
         read-before-merge) call ``_search_entities_impl`` directly and never
         fire the hook. Do not override — override _search_entities_impl.
         """
-        results = self._search_entities_impl(namespace_id, query, filters, limit)
+        results = self._search_serving_entities(namespace_id, query, filters, limit)
+        # Pending/invalid evidence remains visible to administrative scans only.
+        # Legacy records without learning provenance retain their prior behavior.
+        results = [entity for entity in results if self._learning_is_serving(entity)]
         return dispatch_memory_post_read(self, namespace_id, results, query=query, filters=filters)
+
+    def _search_serving_entities(self, namespace_id, query, filters, limit):
+        """Storage adapters may exclude non-serving rows before applying limits."""
+        return self._search_entities_impl(namespace_id, query, filters, limit)
+
+    @staticmethod
+    def _learning_is_serving(entity):
+        metadata = entity.metadata or {}
+        if "learning" not in metadata:
+            return True
+        learning = metadata["learning"]
+        return isinstance(learning, dict) and learning.get("verification") == "verified"
 
     def scan_entities(self, namespace_id: str, filters: dict | None = None, limit: int = 100) -> list[RecordedEntity]:
         """Read entities for administrative work without firing read hooks."""
@@ -476,6 +492,7 @@ class BaseEntityBackend(ABC):
         *,
         checkpoint: tuple[str, dict] | None = None,
         checkpoint_aliases: tuple[str, ...] = (),
+        commit_guard: CommitGuard | None = None,
     ) -> list[EntityUpdate] | None:
         """Atomically publish one processor's outputs and checkpoint; None means already committed.
 
@@ -488,6 +505,8 @@ class BaseEntityBackend(ABC):
         Only unchanged receipts from prepare_updates() may enter this method.
         """
         check_request_cancelled()
+        if commit_guard is not None and not self.supports_atomic_writes:
+            raise NotImplementedError("Fenced commits require atomic storage")
         if checkpoint is not None and not self.supports_atomic_writes:
             raise NotImplementedError("Incremental processing requires atomic namespace writes")
         targets = set()
@@ -501,6 +520,8 @@ class BaseEntityBackend(ABC):
         context = self.transaction(namespace_id) if self.supports_atomic_writes and not self.in_transaction else nullcontext()
         with context:
             check_request_cancelled()
+            if commit_guard is not None:
+                commit_guard.before_commit(self, namespace_id)
             checkpoint_keys = list(dict.fromkeys((checkpoint[0], *checkpoint_aliases))) if checkpoint is not None else []
             existing = {key: self.get_processing_checkpoint(namespace_id, key) for key in checkpoint_keys}
             committed = next((value for value in existing.values() if value is not None), None)
@@ -508,6 +529,8 @@ class BaseEntityBackend(ABC):
                 for key, value in existing.items():
                     if value is None:
                         self._save_processing_checkpoint(namespace_id, key, committed)
+                if commit_guard is not None:
+                    commit_guard.after_commit(self, namespace_id, checkpoint, [], duplicate=True)
                 return None
             expected: dict[str, RecordedEntity] = {}
             for batch in batches:
@@ -558,6 +581,8 @@ class BaseEntityBackend(ABC):
             if checkpoint is not None:
                 for key in checkpoint_keys:
                     self._save_processing_checkpoint(namespace_id, key, checkpoint[1])
+            if commit_guard is not None:
+                commit_guard.after_commit(self, namespace_id, checkpoint, updates, duplicate=False)
             return updates
 
     def update_entities(

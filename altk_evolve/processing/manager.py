@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from altk_evolve.config.llm import LLMSettings
+from altk_evolve.backend.commit_guard import CommitGuard
 from altk_evolve.processing.models import (
     ProcessingError,
     ProcessingPlan,
@@ -246,7 +247,12 @@ class ProcessingManager:
 
     @traced("evolve.processing.run")
     def process(
-        self, trajectory: Trajectory | dict, *, plan: ProcessingPlan, client: Any = None, namespace_id: str | None = None
+        self,
+        trajectory: Trajectory | dict,
+        *,
+        plan: ProcessingPlan,
+        client: Any = None,
+        namespace_id: str | None = None,
     ) -> ProcessingResult:
         """Process one bounded input with a fixed plan and independent processor checkpoints.
 
@@ -326,7 +332,9 @@ class ProcessingManager:
         )
 
     @traced("evolve.processing.persist")
-    def persist(self, generated: GeneratedProcessing, *, client: Any, namespace_id: str) -> ProcessingResult:
+    def persist(
+        self, generated: GeneratedProcessing, *, client: Any, namespace_id: str, commit_guard: CommitGuard | None = None
+    ) -> ProcessingResult:
         """Prepare against available memory, then commit each processor's contribution.
 
         Unrelated writes never invalidate preparation. A changed replacement or
@@ -346,7 +354,9 @@ class ProcessingManager:
                 checkpoint = (keys[0], stamp)
                 aliases = tuple(keys[1:])
                 if any(client.backend.get_processing_checkpoint(namespace_id, key) is not None for key in keys):
-                    client.backend.commit_prepared(namespace_id, [], checkpoint=checkpoint, checkpoint_aliases=aliases)
+                    client.backend.commit_prepared(
+                        namespace_id, [], checkpoint=checkpoint, checkpoint_aliases=aliases, commit_guard=commit_guard
+                    )
                     skipped.append(processor_id)
                     continue
             groups = defaultdict(list)
@@ -362,7 +372,9 @@ class ProcessingManager:
                 )
                 for group in groups.values()
             ]
-            written = client.backend.commit_prepared(namespace_id, prepared, checkpoint=checkpoint, checkpoint_aliases=aliases)
+            written = client.backend.commit_prepared(
+                namespace_id, prepared, checkpoint=checkpoint, checkpoint_aliases=aliases, commit_guard=commit_guard
+            )
             if written is None:
                 skipped.append(processor_id)
             else:
