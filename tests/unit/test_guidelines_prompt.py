@@ -116,6 +116,7 @@ def _render_inputs():
                 failed_checks=["check one", "check two"] if checks else [],
                 omitted_checks=3 if checks else 0,
                 detail=detail,
+                max_guidelines=2 if outcome.success else 3,
                 segmented=segmented,
             )
         yield values
@@ -451,7 +452,7 @@ def test_the_generator_passes_every_documented_variable(monkeypatch, prompts_dir
     with_outcome, without = sent
     assert "=False" not in with_outcome
     undefined_without = {line.split("=")[0] for line in without.splitlines() if line.endswith("=False")}
-    assert undefined_without == {"outcome", "failed_checks", "omitted_checks", "detail", "segmented"}
+    assert undefined_without == {"outcome", "failed_checks", "omitted_checks", "detail", "max_guidelines", "segmented"}
 
 
 # --- Processing profiles ----------------------------------------------------------------------
