@@ -17,10 +17,10 @@ Task: {{task_instruction}}
 # Your Analysis
 First, analyze the trajectory step by step, paying special attention to steps flagged as uncertain.{% if extra_analysis_sentence %} {{ extra_analysis_sentence }}{% endif %} For steps that look wrong or suboptimal, work out why — an ambiguous input, multiple plausible approaches, or a dropped or misapplied constraint. For steps handled correctly, especially ones where a different approach could plausibly have been taken, note those too.
 
-Then, using that analysis, generate two kinds of guidelines: ones that guard against the mistakes or suboptimal choices you found, and ones that reinforce the correct decisions so they don't flip in future runs.
+Using that analysis, decide which guidelines are warranted. A guideline should either guard against a mistake or suboptimal choice you found, or reinforce a correct decision so it doesn't flip in the future.
 
 # Instructions
-1. **Generate only what's needed.** Only generate guidelines that are truly helpful by guarding against mistakes or by locking in correct behavior for future runs.
+1. **Generate only what's needed.** Emit a guideline only if it guards against a mistake or locks in correct behavior; emit none otherwise. Don't invent — anchor each guideline in evidence the trajectory actually shows.
 {%- for instr in extra_instructions %}
 {{ loop.index + 1 }}. {{ instr }}
 {%- endfor %}
@@ -45,5 +45,5 @@ Then, using that analysis, generate two kinds of guidelines: ones that guard aga
 }
 ```
 
-Generate guidelines now. Return ONLY the JSON, no other text.
+Return the JSON now — an empty guidelines list is valid. No other text.
 {% endif %}
