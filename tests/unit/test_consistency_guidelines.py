@@ -2267,3 +2267,109 @@ class TestCallerSuppliedRendererFast:
         default rules=None in _generate_fast_guideline_result handles the absence."""
         _, prompt, _ = self._run(monkeypatch, lambda *a, **k: "RENDERED BODY")
         assert "# Rules and Constraints" not in prompt
+
+
+@pytest.mark.unit
+class TestOutcomeGuidelineCap(_SegmentationFixture):
+    """With an outcome, both consistency pipelines cap guidelines as standard generation does:
+    at most 3 for a failure and 2 for a success, stated in the prompt and kept on parse.
+    Without an outcome nothing is capped. Both prompts carry the quality threshold."""
+
+    @staticmethod
+    def _completion(count):
+        guideline = {"rationale": "r", "category": "strategy", "trigger": "t", "implementation_steps": []}
+        response = MagicMock()
+        response.choices = [MagicMock()]
+        response.choices[0].message.content = json.dumps({"guidelines": [{**guideline, "content": f"g{i}"} for i in range(count)]})
+        return response
+
+    def _accurate(self, max_guidelines):
+        from altk_evolve.llm.guidelines.consistency_guidelines import _generate_guideline_result
+
+        with patch("altk_evolve.llm.guidelines.consistency_guidelines.completion", return_value=self._completion(5)) as mock_completion:
+            result = _generate_guideline_result(
+                options=GuidelineRuntime.from_settings(),
+                messages=[{"role": "assistant", "content": "s0"}],
+                consistency_data={"step_uncertainties": {1: 0.5}},
+                task_description="t",
+                step_range=None,
+                constrained_decoding_supported=False,
+                debug_suffix="",
+                max_guidelines=max_guidelines,
+            )
+        return result, mock_completion.call_args.kwargs["messages"][-1]["content"]
+
+    def _fast(self, monkeypatch, outcome=_UNSET):
+        from altk_evolve.llm.guidelines.consistency_guidelines import generate_consistency_guidelines_fast
+
+        monkeypatch.setattr("altk_evolve.config.evolve.evolve_config.segmentation_enabled", False)
+        trajectory = {"messages": [{"role": "user", "content": "Refund"}, {"role": "assistant", "content": "Done."}]}
+        if outcome is not _UNSET:
+            trajectory["outcome"] = outcome
+        with (
+            patch("altk_evolve.llm.guidelines.consistency_guidelines.completion", return_value=self._completion(5)) as mock_completion,
+            patch("altk_evolve.llm.guidelines.consistency_guidelines.supports_response_schema", return_value=True),
+            patch("altk_evolve.llm.guidelines.consistency_guidelines.get_supported_openai_params", return_value=["response_format"]),
+        ):
+            results = generate_consistency_guidelines_fast(trajectory)
+        return results, mock_completion.call_args.kwargs["messages"][-1]["content"]
+
+    @pytest.mark.parametrize("cap", [2, 3])
+    def test_accurate_caps_and_states_the_limit(self, cap):
+        result, prompt = self._accurate(cap)
+
+        assert [g.content for g in result.guidelines] == [f"g{i}" for i in range(cap)]
+        assert f"Return at most {cap} guidelines." in prompt
+
+    def test_accurate_without_a_cap_keeps_every_guideline(self):
+        result, prompt = self._accurate(None)
+
+        assert len(result.guidelines) == 5
+        assert "Return at most" not in prompt
+
+    @pytest.mark.parametrize(("success", "cap"), [(False, 3), (True, 2)])
+    def test_fast_caps_by_the_trajectory_outcome(self, monkeypatch, success, cap):
+        results, prompt = self._fast(monkeypatch, {"success": success, "failed_checks": [], "detail": None})
+
+        assert [g.content for g in results[0].guidelines] == [f"g{i}" for i in range(cap)]
+        assert f"Return at most {cap} guidelines." in prompt
+
+    @pytest.mark.parametrize("outcome", [_UNSET, None])
+    def test_fast_without_an_outcome_is_not_capped(self, monkeypatch, outcome):
+        results, prompt = self._fast(monkeypatch, outcome)
+
+        assert len(results[0].guidelines) == 5
+        assert "Return at most" not in prompt
+
+    @pytest.mark.parametrize(("success", "cap"), [(False, 3), (True, 2), (None, None)])
+    def test_accurate_pipeline_passes_the_outcome_cap(self, monkeypatch, success, cap):
+        from altk_evolve.llm.guidelines.consistency_guidelines import generate_consistency_guidelines
+
+        monkeypatch.setattr("altk_evolve.config.evolve.evolve_config.segmentation_enabled", False)
+        sampled_ir = TestSegmentationFlagAccuratePipeline._make_sampled_ir(self)
+        trajectory = {"trace_id": "cap", "messages": self.MESSAGES}
+        if success is not None:
+            trajectory["outcome"] = {"success": success}
+        with (
+            patch("altk_evolve.llm.guidelines.consistency_guidelines.resample_trajectory", return_value=sampled_ir),
+            patch(
+                "altk_evolve.llm.guidelines.consistency_guidelines.analyze_consistency",
+                return_value=({"steps": [], "aggregate_trajectory_uncertainty": 0.5}, sampled_ir),
+            ),
+            patch("altk_evolve.llm.guidelines.consistency_guidelines._generate_guideline_result") as mock_gen,
+        ):
+            mock_gen.return_value = MagicMock(guidelines=[])
+            generate_consistency_guidelines(trajectory)
+
+        assert mock_gen.call_args.kwargs["max_guidelines"] == cap
+
+    def test_both_prompts_carry_the_quality_threshold(self, monkeypatch):
+        _, accurate = self._accurate(None)
+        _, fast = self._fast(monkeypatch)
+
+        for prompt in (accurate, fast):
+            assert "\n# Quality threshold\n" in prompt
+            assert "Do not invent a lesson to fill the output." in prompt
+            assert "An empty list is a valid and preferred result over low-value guidelines" in prompt
+        assert "Always generate at least one guideline" not in fast
+        assert "**Generate only what meets the quality threshold below.**" in fast

@@ -304,7 +304,9 @@ segmentation, each segment receives the same outcome, and a failed run's segment
 did not contribute to the failure may yield none. This clause was added during review
 and has not been evaluated; compare guideline yield and quality on segmented failed runs
 with and without it before relying on it.
-Consistency generation is unchanged. Without an outcome, behavior is unchanged. The Python client,
+Consistency generation, accurate and fast, applies the same caps (3 on failure, 2 on
+success) when the trajectory has an outcome, but does not render the outcome itself.
+Without an outcome, nothing is capped. The Python client,
 REST, MCP `process_trajectory`, and CLI input JSON all accept it. An outcome supplied
 after its batch was processed needs a new `batch.revision`, or the processor is skipped.
 

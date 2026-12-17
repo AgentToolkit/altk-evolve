@@ -40,6 +40,28 @@ def _guidelines_template(name: str) -> Template:
 # non-obvious ones. The prompt states these limits and the parser enforces them.
 _MAX_FAILURE_GUIDELINES = 3
 _MAX_SUCCESS_GUIDELINES = 2
+
+
+def outcome_guideline_cap(outcome: "TrajectoryOutcome | dict | None") -> int | None:
+    """The most guidelines a run with this outcome may yield, or None without an outcome.
+
+    Accepts the outcome as a ``TrajectoryOutcome`` or as its ``model_dump()`` dict, the form
+    it takes in the trajectory dict the consistency pipelines receive.
+    """
+    if outcome is None:
+        return None
+    success = outcome.get("success") if isinstance(outcome, dict) else outcome.success
+    return _MAX_SUCCESS_GUIDELINES if success else _MAX_FAILURE_GUIDELINES
+
+
+def cap_guidelines(guidelines: list[Guideline], max_guidelines: int | None) -> list[Guideline]:
+    """Keep the first ``max_guidelines`` guidelines; None keeps them all."""
+    if max_guidelines is not None and len(guidelines) > max_guidelines:
+        logger.info(f"Keeping the first {max_guidelines} of {len(guidelines)} guidelines the outcome prompt allows.")
+        return guidelines[:max_guidelines]
+    return guidelines
+
+
 # Bounds on the evaluator's report rendered into the prompt.
 _MAX_FAILED_CHECKS = 10
 _MAX_CHECK_CHARS = 500
@@ -401,7 +423,7 @@ def _generate_guidelines_for_segment(
     max_guidelines = None
     outcome_context: dict = {}
     if outcome is not None:
-        max_guidelines = _MAX_SUCCESS_GUIDELINES if outcome.success else _MAX_FAILURE_GUIDELINES
+        max_guidelines = outcome_guideline_cap(outcome)
         detail = outcome.detail
         if detail and len(detail) > _MAX_DETAIL_CHARS:
             detail = detail[:_MAX_DETAIL_CHARS] + "\n... [truncated]"
@@ -461,9 +483,7 @@ def _generate_guidelines_for_segment(
         logger.warning(f"LLM returned empty response for guideline generation. Model: {options.guidelines_model}")
         return GuidelineGenerationResult(guidelines=[], task_description=task_description)
     guidelines = parse_guideline_response(clean_response, "standard") or []
-    if max_guidelines is not None and len(guidelines) > max_guidelines:
-        logger.info(f"Keeping the first {max_guidelines} of {len(guidelines)} guidelines the outcome prompt allows.")
-        guidelines = guidelines[:max_guidelines]
+    guidelines = cap_guidelines(guidelines, max_guidelines)
     return GuidelineGenerationResult(guidelines=guidelines, task_description=task_description)
 
 

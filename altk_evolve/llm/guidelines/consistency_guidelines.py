@@ -14,7 +14,12 @@ from altk_evolve.config.evolve import evolve_config  # noqa: F401
 from altk_evolve.config.guideline_runtime import GuidelineRuntime
 from altk_evolve.llm.guidelines.consistency_analyzer.consistency_analysis import analyze_consistency
 from altk_evolve.llm.guidelines.consistency_analyzer.resampling import resample_trajectory
-from altk_evolve.llm.guidelines.guidelines import parse_guideline_response, parse_openai_agents_trajectory
+from altk_evolve.llm.guidelines.guidelines import (
+    cap_guidelines,
+    outcome_guideline_cap,
+    parse_guideline_response,
+    parse_openai_agents_trajectory,
+)
 from altk_evolve.llm.guidelines.segmentation import SEGMENTATION_MIN_STEPS, one_pass_task_description, subtask_slices
 
 from altk_evolve.config.guidelines import guidelines_settings
@@ -487,6 +492,7 @@ def _generate_guideline_result(
     trajectory_renderer: Optional[Callable[..., str]] = None,
     context_messages: list[dict] | None = None,
     rules: str | None = None,
+    max_guidelines: int | None = None,
 ) -> GuidelineGenerationResult:
     """Generate a single GuidelineGenerationResult for one segment (or the full trajectory).
 
@@ -539,6 +545,7 @@ def _generate_guideline_result(
         constrained_decoding_supported=constrained_decoding_supported,
         extra_analysis_sentence=options.extra_analysis_sentence,
         extra_instructions=options.extra_instructions,
+        max_guidelines=max_guidelines,
     )
 
     if debug_dir:
@@ -582,8 +589,8 @@ def _generate_guideline_result(
         logger.warning(f"LLM returned empty response for consistency guideline generation. Model: {options.guidelines_model}")
         return GuidelineGenerationResult(guidelines=[], task_description=task_description)
 
-    guidelines = parse_guideline_response(clean_response, "consistency")
-    return GuidelineGenerationResult(guidelines=guidelines or [], task_description=task_description)
+    guidelines = cap_guidelines(parse_guideline_response(clean_response, "consistency") or [], max_guidelines)
+    return GuidelineGenerationResult(guidelines=guidelines, task_description=task_description)
 
 
 def generate_consistency_guidelines(
@@ -837,6 +844,7 @@ def generate_consistency_guidelines(
                 trajectory_renderer=trajectory_renderer,
                 context_messages=trajectory.get("context_messages"),
                 rules=trajectory.get("rules"),
+                max_guidelines=outcome_guideline_cap(trajectory.get("outcome")),
             )
             results.append(result)
         if debug_dir:
@@ -858,6 +866,7 @@ def generate_consistency_guidelines(
         trajectory_renderer=trajectory_renderer,
         context_messages=trajectory.get("context_messages"),
         rules=trajectory.get("rules"),
+        max_guidelines=outcome_guideline_cap(trajectory.get("outcome")),
     )
     if debug_dir:
         _write_guidelines_debug(debug_dir, trace_id, [result], "_consistency")
@@ -876,6 +885,7 @@ def _generate_fast_guideline_result(
     options: GuidelineRuntime,
     supporting_context: str = "",
     rules: str | None = None,
+    max_guidelines: int | None = None,
 ) -> GuidelineGenerationResult:
     """Generate a single GuidelineGenerationResult for one segment (or the full trajectory)
     using the fast consistency pipeline: the LLM judges each step's confidence itself, in the
@@ -890,6 +900,7 @@ def _generate_fast_guideline_result(
         constrained_decoding_supported=constrained_decoding_supported,
         extra_analysis_sentence=options.extra_analysis_sentence,
         extra_instructions=options.extra_instructions,
+        max_guidelines=max_guidelines,
     )
 
     if debug_dir:
@@ -931,8 +942,8 @@ def _generate_fast_guideline_result(
         logger.warning(f"LLM returned empty response for fast consistency guideline generation. Model: {options.guidelines_model}")
         return GuidelineGenerationResult(guidelines=[], task_description=task_description)
 
-    guidelines = parse_guideline_response(clean_response, "fast consistency")
-    return GuidelineGenerationResult(guidelines=guidelines or [], task_description=task_description)
+    guidelines = cap_guidelines(parse_guideline_response(clean_response, "fast consistency") or [], max_guidelines)
+    return GuidelineGenerationResult(guidelines=guidelines, task_description=task_description)
 
 
 def generate_consistency_guidelines_fast(
@@ -1031,6 +1042,7 @@ def generate_consistency_guidelines_fast(
             options=options,
             supporting_context=render_supporting_context(trajectory.get("context_messages")),
             rules=trajectory.get("rules"),
+            max_guidelines=outcome_guideline_cap(trajectory.get("outcome")),
         )
         if debug_dir:
             _write_guidelines_debug(debug_dir, trace_id, [result], "_consistency-fast")
@@ -1066,6 +1078,7 @@ def generate_consistency_guidelines_fast(
                 options=options,
                 supporting_context=render_supporting_context(trajectory.get("context_messages")),
                 rules=trajectory.get("rules"),
+                max_guidelines=outcome_guideline_cap(trajectory.get("outcome")),
             )
             for i, (subtask, slice_steps, real_steps) in enumerate(valid_slices, 1)
         ]
@@ -1085,6 +1098,7 @@ def generate_consistency_guidelines_fast(
         options=options,
         supporting_context=render_supporting_context(trajectory.get("context_messages")),
         rules=trajectory.get("rules"),
+        max_guidelines=outcome_guideline_cap(trajectory.get("outcome")),
     )
     if debug_dir:
         _write_guidelines_debug(debug_dir, trace_id, [result], "_consistency-fast")
