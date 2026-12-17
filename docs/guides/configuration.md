@@ -168,10 +168,11 @@ template is Jinja2 and receives these variables:
 | `supporting_context` | Earlier conversation to interpret the steps by; empty if none |
 | `rules_section` | The rules or policies the agent worked under, rendered as a section; empty if none |
 | `constrained_decoding_supported` | Whether the model is held to the response schema. When false, the prompt must spell out the JSON format |
-| `outcome` | The evaluation's verdict; `outcome.success` is a boolean. Set only when the trajectory has an outcome, like the four below |
+| `outcome` | The evaluation's verdict; `outcome.success` is a boolean. Set only when the trajectory has an outcome, like the five below |
 | `failed_checks` | The checks the evaluation failed, at most 10, each truncated to 500 characters |
 | `omitted_checks` | How many failed checks were left out of `failed_checks` |
 | `detail` | The evaluation's free-text detail, truncated to 2,500 characters |
+| `max_guidelines` | The most guidelines the run may yield: 3 for a failure, 2 for a success. The generator keeps only the first this many |
 | `segmented` | Whether the steps are one subtask of a longer trajectory |
 
 A template that uses any other variable is rejected when it is selected, rather than rendering
