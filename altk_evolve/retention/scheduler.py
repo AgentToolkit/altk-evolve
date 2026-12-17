@@ -12,7 +12,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, Future
 from typing import Any
 from contextlib import contextmanager
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from altk_evolve.frontend.client.evolve_client import EvolveClient
 from altk_evolve.frontend.services.context import execution_cancelled
@@ -44,7 +44,7 @@ class RetentionScheduler:
         return admitted
 
     @traced("evolve.retention.job")
-    def execute(self, job: dict[str, Any]) -> None:
+    def execute(self, job: dict[str, Any], *, stop: threading.Event | None = None) -> None:
         """Claim once; preserve failed, cancelled, or partial execution in run history."""
 
         namespace, job_id = job["namespace_id"], job["job_id"]
@@ -70,9 +70,13 @@ class RetentionScheduler:
 
         heartbeat = threading.Thread(target=renew, name="retention-heartbeat")
         heartbeat.start()
-        token = execution_cancelled.set(lambda: self.store.cancelled(namespace, job_id, self.worker_id))
+
+        def cancelled():
+            return (stop is not None and stop.is_set()) or self.store.cancelled(namespace, job_id, self.worker_id)
+
+        token = execution_cancelled.set(cancelled)
         try:
-            if self.store.cancelled(namespace, job_id, self.worker_id):
+            if cancelled():
                 report_result({"cancelled": True}, span, operation_name="evolve.retention.job")
                 self.store.finish(namespace, job_id, self.worker_id, "cancelled")
                 return
@@ -91,7 +95,15 @@ class RetentionScheduler:
             heartbeat_stop.set()
             heartbeat.join()
 
-    def run(self, *, once: bool = False, poll_seconds: float = 10, max_workers: int = 1, stop: threading.Event | None = None) -> None:
+    def run(
+        self,
+        *,
+        once: bool = False,
+        poll_seconds: float = 10,
+        max_workers: int = 1,
+        stop: threading.Event | None = None,
+        on_poll: Callable[[], None] | None = None,
+    ) -> None:
         """Run until stopped; once mode drains currently admitted work and exits."""
         if poll_seconds <= 0 or max_workers < 1:
             raise ValueError("poll_seconds and max_workers must be positive")
@@ -99,25 +111,39 @@ class RetentionScheduler:
         pending: dict[str, tuple[str, Future[None]]] = {}
         dispatched = False
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            while not stop.is_set():
-                pending = {key: value for key, value in pending.items() if not value[1].done()}
-                if not once or not dispatched:
-                    self.dispatch()
-                    dispatched = True
-                for job in self.store.queued(max_workers):
-                    if len(pending) >= max_workers:
-                        break
-                    if job["job_id"] not in pending:
-                        pending[job["job_id"]] = (job["namespace_id"], pool.submit(self.execute, job))
-                if once:
-                    for _, future in pending.values():
-                        future.result()
-                    if not self.store.queued(1):
-                        return
-                    continue
-                stop.wait(poll_seconds)
-            for job_id, (namespace, _) in pending.items():
-                self.store.cancel(namespace, job_id)
+            try:
+                while not stop.is_set():
+                    for key, (_, future) in list(pending.items()):
+                        if future.done():
+                            future.result()  # Infrastructure/claim failures must reach the host.
+                            del pending[key]
+                    if not once or not dispatched:
+                        self.dispatch()
+                        dispatched = True
+                    for job in self.store.queued(max_workers):
+                        if len(pending) >= max_workers:
+                            break
+                        if job["job_id"] not in pending:
+                            pending[job["job_id"]] = (job["namespace_id"], pool.submit(self.execute, job, stop=stop))
+                    if on_poll is not None:
+                        on_poll()
+                    if once:
+                        for _, future in pending.values():
+                            future.result()
+                        if not self.store.queued(1):
+                            return
+                        continue
+                    stop.wait(poll_seconds)
+            except BaseException:
+                stop.set()
+                raise
+            finally:
+                for job_id, (namespace, future) in pending.items():
+                    if not future.done():
+                        try:
+                            self.store.cancel(namespace, job_id)
+                        except Exception:
+                            logger.exception("Unable to persist cancellation for retention job %s", job_id)
 
 
 @contextmanager
