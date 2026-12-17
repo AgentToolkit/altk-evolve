@@ -20,7 +20,7 @@ agents:
       - name: function_name
         metric: jaccard 
       - name: function_arguments
-        metric: jaccard 
+        metric: sbert_small #jaccard 
   - name: AnyAgent_content
     response_type: text
     metric: sbert_small #jaccard
