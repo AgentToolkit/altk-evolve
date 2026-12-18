@@ -92,6 +92,7 @@ def apply_local(home: str | os.PathLike[str] | None = None, environ: MutableMapp
     """Prepare ``environ`` for a local Evolve rooted at ``home``. See the module docstring."""
     environ = os.environ if environ is None else environ
     from dotenv import dotenv_values
+    from dotenv.variables import parse_variables
 
     root = resolve_home(home, environ)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -101,7 +102,13 @@ def apply_local(home: str | os.PathLike[str] | None = None, environ: MutableMapp
     if setup.settings_loaded:
         if settings.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
             setup.warnings.append(f"{settings} can be read by other users, and it may hold API keys: chmod 600 {settings}")
-        for key, value in dotenv_values(settings).items():
+        values: dict[str, str | None] = {}
+        for key, value in dotenv_values(settings, interpolate=False).items():
+            # ${VAR} takes VAR's value as the merge below does: the environment's, even an empty one,
+            # else the file's. (python-dotenv's own expansion puts the file first, so a reference to a
+            # setting the environment overrides would get the value that isn't used.)
+            values[key] = None if value is None else "".join(atom.resolve({**values, **environ}) for atom in parse_variables(value))
+        for key, value in values.items():
             # A variable already in the environment wins, even an empty one: HTTPS_PROXY= is a choice.
             if value is None or key in environ:
                 continue
@@ -115,6 +122,10 @@ def apply_local(home: str | os.PathLike[str] | None = None, environ: MutableMapp
         "EVOLVE_INJECTION_MODE": "retrieval",
         "EVOLVE_OTEL_ENABLED": "false",
     }
+    # Evolve reads EVOLVE_SQLITE_PATH before EVOLVE_SQLITE_URI, so a default path would hide a database
+    # the URI already names.
+    if environ.get("EVOLVE_SQLITE_URI", "").strip():
+        del defaults["EVOLVE_SQLITE_PATH"]
     # Evolve has no "no hooks" value: an empty EVOLVE_HOOKS_CONFIG falls through to ./evolve.hooks.yaml
     # and ~/.config/evolve/hooks.yaml. So the home directory's file is used when there is one, and the
     # usual lookup otherwise.
@@ -145,6 +156,10 @@ def apply_proxy(environ: MutableMapping[str, str] | None = None) -> str | None:
     Evolve's outbound connections (its LLM calls, and also, say, downloading its embedding model),
     because clients read the proxy from the environment.
 
+    ``none`` also sets ``NO_PROXY=*``. With no proxy variable set, urllib, and httpx through it,
+    fall back to the system's proxy settings on macOS and Windows; a ``NO_PROXY`` that bypasses
+    every host keeps them from doing so.
+
     ``EVOLVE_PROXY`` itself is then removed from ``environ``. urllib, requests and botocore read
     every variable ending in ``_proxy`` as the proxy for the scheme its prefix names, so left in
     place it would read to them as a proxy for ``evolve://`` URLs.
@@ -152,9 +167,15 @@ def apply_proxy(environ: MutableMapping[str, str] | None = None) -> str | None:
     environ = os.environ if environ is None else environ
     choice = environ.get(PROXY_ENV, "").strip()
     if choice and choice.lower() not in ("inherit", "none"):
-        parts = urlsplit(choice)
-        if parts.scheme not in ("http", "https", "socks5", "socks5h") or not parts.hostname:
-            raise ValueError(f"{PROXY_ENV} must be inherit, none or a proxy URL such as http://proxy.example:3128, got {choice!r}")
+        try:
+            parts = urlsplit(choice)
+            valid = parts.scheme in ("http", "https", "socks5", "socks5h") and bool(parts.hostname)
+        except ValueError:  # such as an unclosed [ in an IPv6 address
+            valid = False
+        if not valid:
+            raise ValueError(
+                f"{PROXY_ENV} must be inherit, none or a proxy URL such as http://proxy.example:3128, got {redact_url(choice)!r}"
+            )
         for key in PROXY_VARS:
             environ.pop(key, None)
         for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
@@ -162,22 +183,49 @@ def apply_proxy(environ: MutableMapping[str, str] | None = None) -> str | None:
     elif choice.lower() == "none":
         for key in PROXY_VARS:
             environ.pop(key, None)
+        environ["NO_PROXY"] = environ["no_proxy"] = "*"
     environ.pop(PROXY_ENV, None)
     return effective_proxy(environ)
 
 
-def effective_proxy(environ: MutableMapping[str, str] | None = None) -> str | None:
-    """The proxy an HTTPS request from Evolve would use, the way clients choose it."""
+def proxy_for(scheme: str, environ: MutableMapping[str, str] | None = None) -> str | None:
+    """The proxy a request from Evolve to a ``scheme`` URL would use, chosen as urllib and httpx
+    choose it: ``<scheme>_proxy``, else ``all_proxy`` (which httpx reads); for each, the lowercase
+    spelling wins over the uppercase one when both are set, even when it is empty. ``NO_PROXY``,
+    which depends on the destination, isn't considered."""
     environ = os.environ if environ is None else environ
-    for key in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
-        value = environ.get(key, "").strip()
+    for name in (scheme, "all"):
+        lower = environ.get(f"{name}_proxy")
+        value = (lower if lower is not None else environ.get(f"{name.upper()}_PROXY", "")).strip()
         if value:
             return value
     return None
 
 
+def effective_proxy(environ: MutableMapping[str, str] | None = None) -> str | None:
+    """The proxy an HTTPS request from Evolve, such as an LLM call, would use."""
+    return proxy_for("https", environ)
+
+
+def redact_url(url: str) -> str:
+    """``url`` with any user name and password in it replaced by ``***``, for printing: a proxy URL
+    may carry the proxy's credentials."""
+    return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*@", lambda m: f"{m.group(1) or ''}***@", url)
+
+
+def describe_proxies(environ: MutableMapping[str, str] | None = None) -> str:
+    """The proxies for HTTPS and HTTP requests, for the startup report, without credentials."""
+    https, http = proxy_for("https", environ), proxy_for("http", environ)
+    if https == http:
+        return redact_url(https) if https else "none (direct)"
+    return f"{redact_url(https) if https else 'none (direct)'} for https, {redact_url(http) if http else 'none (direct)'} for http"
+
+
 def is_loopback(url: str) -> bool:
-    host = urlsplit(url if "://" in url else f"http://{url}").hostname or ""
+    try:
+        host = urlsplit(url if "://" in url else f"http://{url}").hostname or ""
+    except ValueError:  # malformed: not this check's to report; the connection will fail on its own
+        return False
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
@@ -186,20 +234,42 @@ def is_loopback(url: str) -> bool:
         return False
 
 
+def _llm_setting(name: str, environ: MutableMapping[str, str]) -> str | None:
+    """A field of altk_evolve.config.llm's LLMSettings, read as it reads it: from the environment,
+    else from a ``.env`` in the working directory. (Its defaults read the environment only.)"""
+    value = environ.get(name, "").strip()
+    if value:
+        return value
+    from dotenv import dotenv_values
+
+    return (dotenv_values(".env").get(name) or "").strip() or None
+
+
 def guidelines_model(environ: MutableMapping[str, str] | None = None) -> str:
     """The model guideline generation will use, chosen as altk_evolve.config.llm chooses it."""
     environ = os.environ if environ is None else environ
-    for key in ("EVOLVE_GUIDELINES_MODEL", "EVOLVE_TIPS_MODEL", "EVOLVE_MODEL_NAME"):
+    if value := _llm_setting("EVOLVE_GUIDELINES_MODEL", environ):
+        return value
+    for key in ("EVOLVE_TIPS_MODEL", "EVOLVE_MODEL_NAME"):
         value = environ.get(key, "").strip()
         if value:
             return value
     return "gpt-4o"
 
 
-def missing_credentials(model: str, environ: MutableMapping[str, str] | None = None) -> tuple[str, ...]:
-    """The credential variables ``model``'s provider takes when none of them is set, else ()."""
+def custom_llm_provider(environ: MutableMapping[str, str] | None = None) -> str | None:
+    """The provider Evolve's LLM calls name, if any, chosen as altk_evolve.config.llm chooses it."""
     environ = os.environ if environ is None else environ
-    provider = model.split("/", 1)[0] if "/" in model else "openai"
+    if value := _llm_setting("EVOLVE_CUSTOM_LLM_PROVIDER", environ):
+        return value
+    return "openai" if environ.get("OPENAI_BASE_URL") or environ.get("OPENAI_API_KEY") else None
+
+
+def missing_credentials(model: str, environ: MutableMapping[str, str] | None = None) -> tuple[str, ...]:
+    """The credential variables ``model``'s provider takes when none of them is set, else (). The
+    provider is the one Evolve's calls name, else the model's prefix, as LiteLLM chooses it."""
+    environ = os.environ if environ is None else environ
+    provider = custom_llm_provider(environ) or (model.split("/", 1)[0] if "/" in model else "openai")
     wanted = _PROVIDER_CREDENTIALS.get(provider, ())
     if any(environ.get(key, "").strip() for key in wanted):
         return ()
@@ -213,13 +283,18 @@ def startup_warnings(environ: MutableMapping[str, str] | None = None, proxy_chos
     if proxy_chosen is None:
         proxy_chosen = bool(environ.get(PROXY_ENV, "").strip())
     warnings = []
-    proxy = effective_proxy(environ)
-    if proxy and is_loopback(proxy) and not proxy_chosen:
-        warnings.append(
-            f"Evolve's outbound connections, its LLM calls included, go through the local proxy {proxy}. "
-            f"If that is Cortex or another proxy recording agent traffic, set {PROXY_ENV}=none; "
-            f"set {PROXY_ENV}=inherit to keep it and silence this warning."
-        )
+    for scheme, which in (
+        ("https", "Evolve's outbound connections, its LLM calls included,"),
+        ("http", "Evolve's connections to http:// URLs, such as a Phoenix endpoint,"),
+    ):
+        proxy = proxy_for(scheme, environ)
+        if proxy and is_loopback(proxy) and not proxy_chosen:
+            warnings.append(
+                f"{which} go through the local proxy {redact_url(proxy)}. "
+                f"If that is Cortex or another proxy recording agent traffic, set {PROXY_ENV}=none; "
+                f"set {PROXY_ENV}=inherit to keep it and silence this warning."
+            )
+            break
     model = guidelines_model(environ)
     if wanted := missing_credentials(model, environ):
         warnings.append(f"No credentials for {model}: set {' or '.join(wanted)}, or guideline generation will fail.")
@@ -240,12 +315,12 @@ def report(setup: LocalSetup | None, environ: MutableMapping[str, str] | None = 
             f"Evolve home: {setup.home}",
             f"  settings file: {source}",
             f"  backend: {environ.get('EVOLVE_BACKEND', '')}, data: {environ.get('EVOLVE_DATA_DIR', '')}",
-            f"  database: {environ.get('EVOLVE_SQLITE_PATH', '')}",
+            f"  database: {environ.get('EVOLVE_SQLITE_PATH') or environ.get('EVOLVE_SQLITE_URI', '')}",
             f"  injection mode: {environ.get('EVOLVE_INJECTION_MODE', '')}",
             f"  hooks: {environ.get('EVOLVE_HOOKS_CONFIG') or 'the usual lookup (./evolve.hooks.yaml, ~/.config/evolve/hooks.yaml)'}",
         ]
     lines.append(f"  model: {guidelines_model(environ)}")
-    lines.append(f"  proxy: {effective_proxy(environ) or 'none (direct)'}")
+    lines.append(f"  proxy: {describe_proxies(environ)}")
     lines += [f"warning: {w}" for w in ((setup.warnings if setup else []) + startup_warnings(environ, proxy_chosen))]
     return lines
 
@@ -278,7 +353,7 @@ def check_models(
 
     environ = os.environ if environ is None else environ
     proxy = effective_proxy(environ)
-    via = f" through the proxy {proxy}" if proxy else ""
+    via = f" through the proxy {redact_url(proxy)}" if proxy else ""
     lines = []
     for model in dict.fromkeys(m for m in models if m):
         started = time.monotonic()
@@ -325,6 +400,8 @@ def _brief(exc: BaseException, environ: MutableMapping[str, str]) -> str:
     secrets |= {environ[k] for keys in _PROVIDER_CREDENTIALS.values() for k in keys if len(environ.get(k, "").strip()) >= 6}
     for value in sorted(secrets, key=len, reverse=True):
         text = text.replace(value, "<redacted>")
+    # A URL's user name and password, such as a proxy's credentials in a connection error.
+    text = re.sub(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s]*@", r"\1***@", text)
     return text if len(text) <= 300 else text[:299] + "…"
 
 

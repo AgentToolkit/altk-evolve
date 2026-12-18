@@ -69,6 +69,32 @@ def test_an_empty_variable_in_the_environment_still_wins(home):
     assert env["HTTPS_PROXY"] == ""
 
 
+def test_a_reference_in_the_file_takes_the_value_that_is_used(home):
+    """${VAR} is the environment's VAR when it has one, even an empty one, as for the values
+    themselves; else the file's."""
+    write_settings(
+        home,
+        "EVOLVE_DATA_DIR=/file/data\nEVOLVE_SQLITE_PATH=${EVOLVE_DATA_DIR}/profiles.db\n"
+        "BASE=/from-file\nFROM_BASE=${BASE}/x\nEMPTY=file\nFROM_EMPTY=[${EMPTY}]\n",
+    )
+    env = {"EVOLVE_DATA_DIR": "/external/data", "EMPTY": ""}
+    local.apply_local(home, env)
+    assert env["EVOLVE_SQLITE_PATH"] == "/external/data/profiles.db"
+    assert env["FROM_BASE"] == "/from-file/x"
+    assert env["FROM_EMPTY"] == "[]"
+
+
+@pytest.mark.parametrize("where", ["environment", "file"])
+def test_an_explicit_sqlite_uri_is_not_hidden_by_the_default_path(home, where):
+    uri = "/existing/profiles.sqlite.db"
+    env = {"EVOLVE_SQLITE_URI": uri} if where == "environment" else {}
+    if where == "file":
+        write_settings(home, f"EVOLVE_SQLITE_URI={uri}\n")
+    setup = local.apply_local(home, env)
+    assert "EVOLVE_SQLITE_PATH" not in env and env["EVOLVE_SQLITE_URI"] == uri
+    assert f"  database: {uri}" in local.report(setup, env)
+
+
 def test_defaults_put_the_data_under_the_home_whatever_the_working_directory(home, tmp_path, monkeypatch):
     seen = []
     for cwd in (tmp_path, home):
@@ -136,7 +162,8 @@ def test_evolve_proxy_is_consumed_so_no_client_reads_it_as_a_proxy(restore_envir
     os.environ.update({"HTTPS_PROXY": "http://127.0.0.1:47600", local.PROXY_ENV: "none"})
     local.apply_proxy()
     assert local.PROXY_ENV not in os.environ
-    assert urllib.request.getproxies() == {}
+    proxies = urllib.request.getproxies()
+    assert "evolve" not in proxies and "https" not in proxies and "http" not in proxies
 
 
 def test_a_chosen_loopback_proxy_is_not_pointed_out_after_it_is_consumed(home, restore_environ, capsys):
@@ -149,11 +176,45 @@ def test_a_chosen_loopback_proxy_is_not_pointed_out_after_it_is_consumed(home, r
     assert "proxy: http://127.0.0.1:47600" in err and "go through the local proxy" not in err
 
 
-def test_proxy_none_removes_every_spelling():
+def test_proxy_none_removes_every_spelling_and_bypasses_every_host():
     env = {**ALL_PROXIES, local.PROXY_ENV: "none", "NO_PROXY": "example.com"}
     assert local.apply_proxy(env) is None
     assert not any(key in env for key in local.PROXY_VARS)
-    assert env["NO_PROXY"] == "example.com"
+    assert env["NO_PROXY"] == env["no_proxy"] == "*"
+
+
+def test_proxy_none_keeps_urllib_from_the_systems_proxy_settings(restore_environ):
+    """With no proxy variable set, urllib (and httpx, which asks it) reads macOS's or Windows'
+    proxy settings instead; it doesn't while any proxy variable, NO_PROXY included, is set."""
+    import urllib.request
+
+    os.environ.update({**ALL_PROXIES, local.PROXY_ENV: "none"})
+    local.apply_proxy()
+    assert urllib.request.getproxies_environment()  # so getproxies() doesn't fall back
+    assert urllib.request.proxy_bypass_environment("api.example.com")
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({"HTTPS_PROXY": "http://proxy.corp.example:8080", "https_proxy": "http://127.0.0.1:47600"}, "http://127.0.0.1:47600"),
+        ({"HTTPS_PROXY": "http://proxy.corp.example:8080", "https_proxy": ""}, None),  # an empty lowercase one wins too
+        ({"HTTPS_PROXY": "http://proxy.corp.example:8080"}, "http://proxy.corp.example:8080"),
+        ({}, None),
+    ],
+)
+def test_the_proxy_is_chosen_as_urllib_chooses_it(env, expected, restore_environ):
+    import urllib.request
+
+    for key in [k for k in os.environ if k.lower().endswith("_proxy")]:
+        del os.environ[key]
+    os.environ.update(env)
+    assert local.effective_proxy() == expected == urllib.request.getproxies_environment().get("https")
+
+
+def test_all_proxy_is_the_fallback_httpx_reads():
+    assert local.effective_proxy({"https_proxy": "", "ALL_PROXY": "socks5://127.0.0.1:1080"}) == "socks5://127.0.0.1:1080"
+    assert local.effective_proxy({"HTTPS_PROXY": "http://a:1", "all_proxy": "http://b:2"}) == "http://a:1"
 
 
 @pytest.mark.parametrize("value", ["", "inherit", "INHERIT"])
@@ -170,10 +231,62 @@ def test_a_proxy_url_becomes_evolves_proxy():
     assert "ALL_PROXY" not in env
 
 
-@pytest.mark.parametrize("value", ["bogus", "proxy.example:3128", "ftp://proxy.example", "http://"])
+@pytest.mark.parametrize("value", ["bogus", "proxy.example:3128", "ftp://proxy.example", "http://", "http://[bad"])
 def test_a_bad_proxy_value_is_an_error(value):
     with pytest.raises(ValueError, match="EVOLVE_PROXY must be inherit, none or a proxy URL"):
         local.apply_proxy({local.PROXY_ENV: value})
+
+
+def test_a_malformed_inherited_proxy_does_not_stop_startup():
+    assert local.is_loopback("http://[bad") is False
+    assert not any("local proxy" in w for w in local.startup_warnings({"HTTPS_PROXY": "http://[bad", "OPENAI_API_KEY": "k"}))
+
+
+def test_a_local_http_proxy_is_pointed_out_too():
+    env = {"HTTP_PROXY": "http://localhost:47600", "OPENAI_API_KEY": "k"}  # pragma: allowlist secret
+    assert any("connections to http:// URLs" in w and "localhost:47600" in w for w in local.startup_warnings(env))
+    assert "  proxy: none (direct) for https, http://localhost:47600 for http" in local.report(None, env)
+
+
+# --- A proxy's credentials are never printed ---------------------------------------------------
+
+PROXY_PASSWORD = "proxy-pw-123"  # pragma: allowlist secret
+AUTH_PROXY = f"http://user:{PROXY_PASSWORD}@proxy.example:3128"  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (AUTH_PROXY, "http://***@proxy.example:3128"),
+        (f"user:{PROXY_PASSWORD}@proxy.example:3128", "***@proxy.example:3128"),  # pragma: allowlist secret
+        (f"http://user:p@ss{PROXY_PASSWORD}@proxy.example:3128/x@y", "http://***@proxy.example:3128/x@y"),  # pragma: allowlist secret
+        ("http://proxy.example:3128", "http://proxy.example:3128"),
+    ],
+)
+def test_redact_url_takes_out_the_user_name_and_password(url, expected):
+    assert local.redact_url(url) == expected
+
+
+def test_a_chosen_proxys_credentials_are_not_reported(home, restore_environ, capsys):
+    for key in [k for k in os.environ if k.startswith("EVOLVE_") or k.lower().endswith("_proxy")]:
+        del os.environ[key]
+    write_settings(home, f"EVOLVE_PROXY={AUTH_PROXY}\nOPENAI_API_KEY=k\n")
+    local.prepare_server(["--local", "--home", str(home)])
+    err = capsys.readouterr().err
+    assert "proxy: http://***@proxy.example:3128" in err and PROXY_PASSWORD not in err
+    assert os.environ["HTTPS_PROXY"] == AUTH_PROXY  # the connections still have them
+
+
+def test_an_inherited_proxys_credentials_are_not_reported():
+    env = {"HTTPS_PROXY": f"http://user:{PROXY_PASSWORD}@127.0.0.1:47600", "OPENAI_API_KEY": "k"}  # pragma: allowlist secret
+    text = "\n".join(local.report(None, env))
+    assert "go through the local proxy http://***@127.0.0.1:47600" in text and PROXY_PASSWORD not in text
+
+
+def test_a_rejected_proxys_credentials_are_not_in_the_error():
+    with pytest.raises(ValueError) as error:
+        local.apply_proxy({local.PROXY_ENV: f"ftp://user:{PROXY_PASSWORD}@proxy.example"})  # pragma: allowlist secret
+    assert PROXY_PASSWORD not in str(error.value) and "ftp://***@proxy.example" in str(error.value)
 
 
 @pytest.mark.parametrize(
@@ -204,11 +317,37 @@ def test_a_loopback_proxy_is_pointed_out_until_chosen(env, warned):
         ({"OPENAI_API_KEY": "k"}, False),
         ({"EVOLVE_MODEL_NAME": "bedrock/anthropic.claude", "AWS_PROFILE": "dev"}, False),
         ({"EVOLVE_MODEL_NAME": "someprovider/model"}, False),  # a provider the check doesn't know
-        ({"EVOLVE_GUIDELINES_MODEL": "anthropic/claude", "EVOLVE_MODEL_NAME": "openai/gpt", "OPENAI_API_KEY": "k"}, True),
+        ({"EVOLVE_GUIDELINES_MODEL": "anthropic/claude", "EVOLVE_MODEL_NAME": "openai/gpt"}, True),  # the guidelines model's
+        # OPENAI_API_KEY makes Evolve's calls name the openai provider (altk_evolve.config.llm), whose key is set.
+        ({"EVOLVE_GUIDELINES_MODEL": "anthropic/claude", "OPENAI_API_KEY": "k"}, False),
     ],
 )
-def test_missing_model_credentials_are_reported(env, missing):
+def test_missing_model_credentials_are_reported(env, missing, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # no .env
     assert any(w.startswith("No credentials for") for w in local.startup_warnings(env)) is missing
+
+
+@pytest.mark.parametrize(
+    ("env", "wanted"),
+    [
+        ({"EVOLVE_MODEL_NAME": "my-deployment", "EVOLVE_CUSTOM_LLM_PROVIDER": "azure"}, ("AZURE_API_KEY", "AZURE_AD_TOKEN")),
+        ({"EVOLVE_MODEL_NAME": "my-deployment", "EVOLVE_CUSTOM_LLM_PROVIDER": "azure", "AZURE_API_KEY": "k"}, ()),
+        ({"EVOLVE_MODEL_NAME": "litellm_proxy/m"}, ("LITELLM_PROXY_API_KEY",)),  # no provider named: the prefix's
+    ],
+)
+def test_the_credentials_asked_for_are_the_named_providers(env, wanted, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert local.missing_credentials(local.guidelines_model(env), env) == wanted
+
+
+def test_the_model_and_provider_come_from_a_dotenv_as_evolves_settings_read_them(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("EVOLVE_GUIDELINES_MODEL=anthropic/my-model\n")
+    assert local.guidelines_model({}) == "anthropic/my-model"
+    assert local.missing_credentials("anthropic/my-model", {}) == ("ANTHROPIC_API_KEY",)
+    assert local.guidelines_model({"EVOLVE_GUIDELINES_MODEL": "openai/gpt"}) == "openai/gpt"  # the environment wins
+    (tmp_path / ".env").write_text("EVOLVE_CUSTOM_LLM_PROVIDER=azure\n")
+    assert local.missing_credentials("my-deployment", {}) == ("AZURE_API_KEY", "AZURE_AD_TOKEN")
 
 
 def test_the_report_never_shows_a_credential(home):
@@ -428,6 +567,20 @@ def test_each_check_request_is_new_to_a_caching_gateway(requests_sent):
 def test_the_check_says_which_proxy_it_went_through(requests_sent):
     (line,) = local.check_models(["m/a"], environ={"HTTPS_PROXY": "http://127.0.0.1:47601"})
     assert line.startswith("LLM check: m/a answered through the proxy http://127.0.0.1:47601 in ")
+
+
+def test_the_check_never_shows_a_proxys_credentials(monkeypatch):
+    import litellm
+
+    proxy = AUTH_PROXY
+
+    def refuse(**kwargs):
+        raise litellm.APIConnectionError(message=f"Cannot connect to proxy {proxy}", llm_provider="openai", model=kwargs["model"])
+
+    monkeypatch.setattr(litellm, "completion", refuse)
+    (line,) = local.check_models(["m/a"], environ={"HTTPS_PROXY": proxy})
+    assert PROXY_PASSWORD not in line
+    assert "through the proxy http://***@proxy.example:3128" in line and "connect to proxy http://***@proxy.example:3128" in line
 
 
 def test_a_model_that_does_not_answer_is_a_warning_in_one_short_line(monkeypatch):
