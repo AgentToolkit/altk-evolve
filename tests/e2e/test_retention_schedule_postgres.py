@@ -53,6 +53,7 @@ def test_postgres_concurrent_schedule_claims():
                 assert store.jobs("b") == []
                 assert store.dispatch("a", "daily", due + dt.timedelta(minutes=1)) is None
                 from altk_evolve.retention.service import RetentionService, RetentionError
+
                 service = RetentionService(client, "a", store=store)
                 assert service.cancel_job(job)["cancellation_requested"]
                 assert service.get_job(job)["status"] == "cancelling"
