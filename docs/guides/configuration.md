@@ -35,6 +35,81 @@ Model selection precedence:
 
 If `EVOLVE_*_MODEL` are unset, set `EVOLVE_MODEL_NAME` to control all Evolve LLM calls.
 
+## Running locally (`--local`)
+
+`evolve-mcp --local` and `evolve --local` run Evolve for one user on this machine, from one home
+directory: `--home DIR`, else `$EVOLVE_HOME`, else `~/.evolve`.
+
+Setting `EVOLVE_HOME` turns `--local` on as well, so one line in a shell profile saves giving the
+flag to every command. An agent started from that shell passes it on to the MCP servers it starts;
+an app started another way, such as an IDE opened from the dock, doesn't read the profile, so
+give its MCP config `--local` or the variable.
+
+```bash
+export EVOLVE_HOME=~/.evolve
+evolve serve --transport sse     # the same as evolve --local serve --transport sse
+```
+
+Nothing else in Evolve reads `EVOLVE_HOME`. To run one command without the preset while it is set,
+unset it for that command: `env -u EVOLVE_HOME evolve …`. Without `--local` or `EVOLVE_HOME`,
+nothing changes.
+
+| | With `--local` |
+|---|---|
+| Settings | `<home>/config.env`, loaded into the environment at startup. It can hold the model and the provider's credentials (`LITELLM_PROXY_API_KEY`, `OPENAI_API_KEY`, ...) as well as `EVOLVE_*` settings, which a `.env` file in the working directory can't: `EVOLVE_MODEL_NAME` and LiteLLM's credentials are read from the environment itself. Keep it private (`chmod 600`): Evolve warns if others can read it. |
+| Data | The filesystem backend, with `EVOLVE_DATA_DIR=<home>/data` and `EVOLVE_SQLITE_PATH=<home>/evolve.sqlite.db`, so the store is the same whichever directory Evolve starts in. Without `--local` both are relative to the working directory. When `EVOLVE_SQLITE_URI` names the database, `EVOLVE_SQLITE_PATH` is left unset, since it would win over the URI. |
+| Retrieval | `EVOLVE_INJECTION_MODE=retrieval`: guidelines are chosen by relevance to the task. |
+| Telemetry | `EVOLVE_OTEL_ENABLED=false`. |
+| Hooks | `<home>/evolve.hooks.yaml` when there is one; otherwise the usual lookup. |
+
+A variable already set in the environment wins over `config.env`, and `config.env` wins over
+these defaults. A `${VAR}` in `config.env` takes the value that is used: the environment's `VAR`
+when it has one, else the file's. At startup the server prints its home directory, settings file,
+data, database, injection mode, model and proxy to stderr (never a credential's value, nor the
+user name and password in a proxy URL), with warnings for a settings file others can read, a
+local proxy, and missing credentials for the model's provider: `EVOLVE_CUSTOM_LLM_PROVIDER`'s
+when it is set, else the one the model name starts with.
+
+The server also checks, in the background, that its models answer: it sends each model it is
+configured with (the guidelines, conflict resolution and fact extraction models, each once) one
+small request, through the same proxy as its other calls, and prints a line for each to stderr:
+
+```text
+LLM check: litellm_proxy/my-model answered in 1.0 s
+warning: LLM check: litellm_proxy/my-model did not answer (0.4 s): InternalServerError: Litellm_proxyException - Connection error. Caused by ConnectError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate
+```
+
+A failure names the error it started from, with any credential's value taken out, and the server
+keeps running. Each request carries a random word, so a gateway that caches replies can't answer
+it from its cache. `EVOLVE_LLM_CHECK=false` turns the check off; `EVOLVE_LLM_CHECK=true` turns it
+on for a server started without `--local`.
+
+Give `--local` to `evolve` before the command: `evolve --local entities list <namespace>`. With
+`EVOLVE_HOME` set, leave it out: `evolve entities list <namespace>`.
+
+`evolve serve` runs the same server as `evolve-mcp`, with the same options; `evolve-mcp` stays the
+command MCP clients launch.
+
+### Proxy (`EVOLVE_PROXY`)
+
+Evolve's outbound connections (its LLM calls, and others such as downloading its embedding model)
+use the proxy in `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`, like most programs; when both
+spellings of one are set, the lowercase one wins, even when it is empty. An agent routed
+through a local proxy passes those variables to everything it starts, an MCP server included, so
+Evolve's own calls can end up recorded with the agent's traffic. `EVOLVE_PROXY` chooses, with or
+without `--local`:
+
+| Value | Evolve's connections |
+|---|---|
+| `inherit` (default) | Use whatever proxy the environment sets |
+| `none` | Go direct: the proxy variables are removed, in both cases, before anything reads them, and `NO_PROXY=*` is set, so the system's proxy settings (on macOS and Windows) aren't used either |
+| a URL, e.g. `http://proxy.example:3128` | Use that proxy |
+
+When the environment's proxy, for HTTPS or for HTTP, is a loopback address and `EVOLVE_PROXY`
+isn't set, the server says so at startup; set `EVOLVE_PROXY=none` or `inherit` to choose. Once applied, `EVOLVE_PROXY` is
+removed from Evolve's environment: clients such as urllib and botocore read any variable ending in
+`_proxy` as the proxy for the scheme its prefix names.
+
 ## Environment Variables
 
 All configuration variables are prefixed with `EVOLVE_`.
@@ -66,6 +141,7 @@ All configuration variables are prefixed with `EVOLVE_`.
 | `EVOLVE_CUSTOM_LLM_PROVIDER` | LiteLLM provider (use `openai` for OpenAI-compatible endpoints). Defaults to `openai` whenever `OPENAI_API_KEY` or `OPENAI_BASE_URL` is set, even if you never set this variable yourself — see the [consistency guide](guidelines.md#choosing-a-consistency-method) for a case where that implicit default causes misrouting | `openai` if `OPENAI_API_KEY`/`OPENAI_BASE_URL` is set, else `None` |
 | `EVOLVE_EMBEDDING_MODEL` | Embedding model                                                               | `sentence-transformers/all-MiniLM-L6-v2` |
 | `EVOLVE_DASHBOARD` | `evolve-mcp` over stdio only: also serve the Web UI and REST API on `127.0.0.1:8000`, which has no authentication. Read as a boolean like the other `EVOLVE_` switches: `false`, `0`, `no`, `off`, `f` or `n` turns it off. An unrecognised value also turns it off and logs a warning; an empty or whitespace-only value counts as unset, so it does not override `.env`. `--dashboard` / `--no-dashboard` on the command line take precedence | `true` |
+| `EVOLVE_LLM_CHECK` | When a server starts, check in the background that its models answer, and print the result to stderr — see [Running locally](#running-locally---local). `false`, `0`, `no`, `off`, `f` or `n` turns it off; any other value, on | on with `--local` or `EVOLVE_HOME`, else off |
 
 ### Trajectory limits
 

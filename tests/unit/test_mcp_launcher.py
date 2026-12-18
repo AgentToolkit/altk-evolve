@@ -22,7 +22,9 @@ def test_pyproject_exports_mcp_launcher_script() -> None:
     pyproject_path = Path(__file__).resolve().parents[2] / "pyproject.toml"
     parsed = tomllib.loads(pyproject_path.read_text())
 
-    assert parsed["project"]["scripts"]["evolve-mcp"] == "altk_evolve.frontend.mcp.__main__:main"
+    # Through altk_evolve.launch, which applies --local and EVOLVE_PROXY before the server imports.
+    assert parsed["project"]["scripts"]["evolve-mcp"] == "altk_evolve.launch:mcp_main"
+    assert parsed["project"]["scripts"]["evolve"] == "altk_evolve.launch:cli_main"
 
 
 @pytest.fixture
@@ -398,3 +400,18 @@ def test_run_sse_server_boots_despite_warmup_failure(monkeypatch) -> None:
     launcher.run_sse_server(host="127.0.0.1", port=8201)
 
     assert uvicorn_calls == [True]
+
+
+@pytest.mark.parametrize("transport", [["--transport", "stdio", "--no-dashboard"], ["--transport", "sse"]])
+def test_the_server_starts_the_llm_check_and_keeps_litellms_banner_off_stdout(monkeypatch, runtime, transport) -> None:
+    import litellm
+
+    checks: list[bool] = []
+    monkeypatch.setattr(litellm, "suppress_debug_info", False)
+    monkeypatch.setattr(launcher, "start_llm_check", lambda: checks.append(litellm.suppress_debug_info))
+    monkeypatch.setattr(launcher.mcp, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(launcher, "run_sse_server", lambda host, port: None)
+    launcher.main(transport)
+    # The banner is off before the check's first request can fail.
+    assert checks == [True]
+    assert runtime == ["started", "stopped"]
