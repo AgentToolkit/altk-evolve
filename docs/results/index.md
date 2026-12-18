@@ -44,19 +44,21 @@ Sources: [Closing the Consistency Gap](https://arxiv.org/abs/2609.08832), especi
 
 ## Model coverage and efficiency
 
-The reported eight-model sweep evaluates different ways to deliver learned guidelines. The examples below use AppWorld `test_normal`; the article describes guideline mining from the training split only. Each row shows the best of the tested delivery configurations for that model.
+The reported eight-model sweep evaluates different ways to deliver learned guidelines. The examples below use AppWorld `test_normal` (168 tasks). Each model mines its own guidelines from its own trajectories, with no separate teacher model. The paper specifies mining from the train and dev splits; the earlier article describes the training split only. Each row shows the best of the tested delivery configurations for that model. Results are single runs unless noted.
 
-**Curated retrieval** supplies a fixed, high-confidence core plus task-relevant guidelines. The **full guideline set** supplies every mined guideline at each ReAct step.
+**Curated retrieval** supplies a fixed, high-confidence core plus task-relevant guidelines. The **full guideline set** supplies every mined guideline at each ReAct step. The **compressed set** is a small rule set produced by asking the consolidation step for only the most relevant guidelines.
 
 | Model | Best tested delivery | TGC: baseline → Evolve | SGC: baseline → Evolve |
 |---|---|---:|---:|
-| gpt-oss-120b | Curated retrieval | 39.9% → 56.0% | 21.4% → 37.5% |
-| DeepSeek-V3.2 | Full guideline set | 79.8% → 89.3% | 64.3% → 80.4% |
-| Claude Opus 4.6 | Full guideline set | 90.5% → 94.6% | 87.5% → 94.6% |
-| GPT-5.5 | Full guideline set | 92.3% → 95.2% | 82.1% → 89.3% |
-| GLM-5 | Full guideline set | 87.5% → 87.5% | 80.4% → 80.4% |
+| gpt-oss-120b | Curated retrieval (about 29 guidelines) | 39.9% → 56.0% | 21.4% → 37.5% |
+| DeepSeek-V3.2 | Full guideline set (191) | 79.8% → 89.3% | 64.3% → 80.4% |
+| Claude Opus 4.6 | Compressed set (12) | 90.5% → 94.6% | 87.5% → 94.6% |
+| GPT-5.5 | Full guideline set (207) | 92.3% → 95.2% | 82.1% → 89.3% |
+| GLM-5 | Full guideline set (72) | 87.5% → 87.5% | 80.4% → 80.4% |
 
-The results show benefits for several models, including ones with high baseline completion, and no measured gain for GLM-5 in this setup. Memory delivery is a configuration choice to evaluate for the model and task distribution.
+The gpt-oss-120b curated-retrieval figure is the first of two identical runs; the second scored 54.8%, and the paper reports their mean, 55.4%. For Claude Opus 4.6, the paper reports that only the 12-guideline compressed set was run; the article labels this row as the full guideline set.
+
+The results show benefits for several models, including ones with high baseline completion, and no measured gain for GLM-5 in this setup. The paper's central finding is that the right amount of memory depends on the model. DeepSeek-V3.2 keeps improving as more guidelines are injected, while gpt-oss-120b scores 51.2% TGC with all 199 of its guidelines, below its curated-retrieval result. Memory delivery is a configuration choice to evaluate for the model and task distribution.
 
 ### Runtime token usage
 
@@ -68,24 +70,26 @@ The article reports average inference tokens per task, accumulated across agent 
 | gpt-oss-120b | Full guideline set | 110K | 166K |
 | DeepSeek-V3.2 | Full guideline set | 148K | 263K |
 
-With curated retrieval, gpt-oss-120b gains **+16.1 pp task completion**. Supplying all guidelines incurs substantially more tokens for both models in the table.
+With curated retrieval, gpt-oss-120b gains **+16.1 pp task completion** for about 5% more tokens than its no-memory baseline. Supplying all guidelines incurs substantially more tokens for both models in the table. The paper attributes the overhead almost entirely to input tokens, because the injected guidelines are re-sent at every reasoning step.
 
-Source: [How Much Memory Does Your Agent Actually Need?](https://huggingface.co/blog/ibm-research/altk-evolve-hmm).
+Sources: [How Much Should an Agent Remember? Deployment Lessons from Self-Distilled Memory for LLM Agents](https://arxiv.org/abs/2611.26361) (IAAI 2027), especially Table 2, Figure 1, and Insight 1; [How Much Memory Does Your Agent Actually Need?](https://huggingface.co/blog/ibm-research/altk-evolve-hmm).
 
 ### In-house comparison with ACE
 
 The ACE comparison uses in-house, single-run evaluations on AppWorld `test_normal` (168 tasks), with the same base models and ReAct harness. Memory is mined from train/dev. The systems use different prompt templates and have different no-memory baselines; the table shows their reported post-memory performance and inference tokens.
 
-For the repeated Evolve scores, the articles describe different guideline-mining splits: train only in the memory-dosage article and train/dev in the ACE comparison. The relationship between those runs remains unclear in the published descriptions.
+The paper reports this comparison alongside the model sweep: the Evolve rows below are the same runs as in the model-coverage table, with memory mined from train/dev.
 
 | Model | ACE TGC / SGC | Evolve TGC / SGC | ACE tokens/task | Evolve tokens/task |
 |---|---:|---:|---:|---:|
 | gpt-oss-120b | 54.8% / 35.7% | 56.0% / 37.5% | 777K | 116K |
 | DeepSeek-V3.2 | 80.4% / 73.2% | 89.3% / 80.4% | 634K | 263K |
 
-For gpt-oss-120b, Evolve uses about **one-seventh of the inference tokens**. The article treats task completion as approximately tied: an Evolve repeat run scored 54.8%, matching ACE. For DeepSeek-V3.2, Evolve reports higher completion with about **41% of ACE's inference tokens**. These are token comparisons; monetary cost depends on model pricing and caching.
+The no-memory baselines differ because ACE's ReAct variant uses its own prompt template, with a playbook slot and longer worked examples. On DeepSeek-V3.2, that variant scores 72.0% TGC / 57.1% SGC without memory, versus 79.8% / 64.3% for the ReAct agent used with Evolve. Measured against each system's own baseline, ACE gains **+8.4 pp TGC** and Evolve **+9.5 pp**, and both gain about 16 pp SGC. The paper concludes that the memory contributions are comparable and that most of the headline gap comes from the scaffold.
 
-Source: [Thinking of ACE? We Can Do It with Fewer Tokens](https://huggingface.co/blog/ibm-research/altk-evolve-sldd), including its method notes and reference tables.
+For gpt-oss-120b, Evolve uses about **one-seventh of the inference tokens**. The sources treat task completion as tied: an Evolve repeat run scored 54.8%, matching ACE. The paper attributes this result to selection rather than to the guidelines themselves, since Evolve's full 199-guideline set scores 51.2%. For DeepSeek-V3.2, Evolve reaches the same or better accuracy with about **41% of ACE's inference tokens**. These are token comparisons; monetary cost depends on model pricing and caching.
+
+Sources: [How Much Should an Agent Remember?](https://arxiv.org/abs/2611.26361), especially Table 3 and Insight 6; [Thinking of ACE? We Can Do It with Fewer Tokens](https://huggingface.co/blog/ibm-research/altk-evolve-sldd), including its method notes and reference tables.
 
 ## Customer-service tasks
 
