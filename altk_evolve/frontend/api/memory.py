@@ -260,7 +260,7 @@ def build_memory_router(*, client_dependency: Callable[..., Any], scope_dependen
         min_similarity: float | None = Query(None, ge=-1, le=1),
         pair=Depends(service),
     ):
-        options = (
+        options: dict[str, Any] = (
             {"include_scores": include_scores, "min_similarity": min_similarity} if include_scores or min_similarity is not None else {}
         )
         try:
