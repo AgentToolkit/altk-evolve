@@ -483,3 +483,78 @@ def test_source_receipts_use_association_times_and_deduplicate_tasks(collection)
     # Reusing a deleted conversation requires a new receipt; old evidence is not permission.
     entity.metadata["sources"][0]["associated_at"] = now.isoformat()
     assert collector.source_deletion_times(conn, [entity]) == {}
+
+
+def test_cross_policy_deletion_resolves_review_without_forging_receipts(collection):
+    collector, conn = collection
+    other_namespace = Collection(collector.client, "b")
+    other_namespace.store.create_policy("b", "review", "Unrelated review")
+    other_namespace.store.edit_rule("b", "review", "old", "add", {"max_age_days": 1, "action": "flag"})
+    other_namespace.mark("review", initiated_by="admin")
+    collector.store.create_policy("a", "review", "Review old memories")
+    collector.store.edit_rule("a", "review", "old", "add", {"max_age_days": 1, "action": "flag"})
+    collector.mark("review", initiated_by="admin")
+    collector.mark("p", initiated_by="admin")
+    collector.sweep("p", initiated_by="admin")
+    assert {r["policy_id"]: r["status"] for r in collector.list()["items"]} == {"p": "deleted", "review": "missing"}
+    outcomes = {(r["policy_id"], r["outcome"]) for r in collector.list(audit=True)["items"]}
+    assert ("review", "missing") in outcomes
+    assert ("review", "deleted") not in outcomes
+    assert other_namespace.list()["items"][0]["status"] == "review"
+    assert conn.execute("SELECT count(*) AS n FROM ns_b").fetchone()["n"] == 1
+    before = collector.list(audit=True)
+    assert collector.sweep("p", initiated_by="admin")["items"] == []
+    assert collector.list(audit=True) == before
+
+
+def test_cross_policy_reconciliation_rolls_back_with_delete(collection, monkeypatch):
+    collector, conn = collection
+    collector.store.create_policy("a", "review", "Review")
+    collector.store.edit_rule("a", "review", "old", "add", {"max_age_days": 1, "action": "flag"})
+    collector.mark("review", initiated_by="admin")
+    collector.mark("p", initiated_by="admin")
+    original = collector.event
+
+    def fail_other(conn, candidate, outcome, *args):
+        if candidate["policy_id"] == "review" and outcome == "missing":
+            raise RuntimeError("reconciliation interrupted")
+        return original(conn, candidate, outcome, *args)
+
+    monkeypatch.setattr(collector, "event", fail_other)
+    with pytest.raises(RuntimeError, match="reconciliation interrupted"):
+        collector.sweep("p", initiated_by="admin")
+    assert conn.execute("SELECT count(*) AS n FROM ns_a").fetchone()["n"] == 1
+    assert {r["policy_id"]: r["status"] for r in collector.list()["items"]} == {"p": "pending", "review": "review"}
+
+
+def test_competing_policy_sweeps_reconcile_without_deadlock(collection):
+    collector, conn = collection
+    collector.store.create_policy("a", "other", "Other deletion policy")
+    collector.store.edit_rule("a", "other", "old", "add", {"max_age_days": 1, "action": "delete"})
+    for policy in ("p", "other"):
+        collector.mark(policy, initiated_by="admin")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(collector.sweep, policy, initiated_by="admin") for policy in ("p", "other")]
+        results = [future.result(timeout=10) for future in futures]
+    assert sum(item["outcome"] == "deleted" for result in results for item in result["items"]) == 1
+    assert sorted(r["status"] for r in collector.list()["items"]) == ["deleted", "missing"]
+
+
+def test_stale_mark_snapshot_cannot_recreate_review_after_sweep(collection, monkeypatch):
+    collector, conn = collection
+    collector.store.create_policy("a", "review", "Review")
+    collector.store.edit_rule("a", "review", "old", "add", {"max_age_days": 1, "action": "flag"})
+    collector.mark("p", initiated_by="admin")
+    original = collector.lock_entity
+    pending = True
+
+    def delete_before_mark_lock(conn, entity_id):
+        nonlocal pending
+        if pending:
+            pending = False
+            collector.sweep("p", initiated_by="admin")
+        original(conn, entity_id)
+
+    monkeypatch.setattr(collector, "lock_entity", delete_before_mark_lock)
+    assert collector.mark("review", initiated_by="admin")["marked"] == []
+    assert {r["policy_id"]: r["status"] for r in collector.list()["items"]} == {"p": "deleted"}

@@ -292,7 +292,7 @@ def test_conversation_url_is_optional_navigation_metadata():
         "data:text/html,x",
         "file:///tmp/a",
         "//agent.example/c",
-        "https://user:secret@agent.example/c",
+        "https://user:secret@agent.example/c",  # pragma: whitelist secret - dummy credentials to test URL rejection
         "https://agent.example/\nc",
         "https://agent.example/\\c",
     ],

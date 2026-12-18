@@ -202,6 +202,14 @@ class Collection:
             metadata=row["metadata"] or {},
         )
 
+    def lock_entity(self, conn: Any, entity_id: str) -> None:
+        # Lock before policy/candidate rows: competing policies must not each hold
+        # their own candidate while waiting to reconcile the other's candidate.
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"retention-entity:{self.namespace}:{entity_id}",),
+        )
+
     def policy(self, conn: Any, policy_id: str) -> Any:
         row = conn.execute(
             "SELECT * FROM evolve_retention_policies WHERE namespace_id=%s AND policy_id=%s FOR UPDATE", (self.namespace, policy_id)
@@ -278,6 +286,7 @@ class Collection:
                 if not dependencies:
                     continue
             with self.store.transaction() as conn:
+                self.lock_entity(conn, entity.id)
                 current = self.policy(conn, policy_id)
                 if (
                     not current["enabled"]
@@ -285,6 +294,13 @@ class Collection:
                 ):
                     cancelled = True
                     break
+                # The evaluation snapshot may predate another policy's sweep.
+                live = conn.execute(
+                    sql.SQL("SELECT xmin::text AS version FROM {} WHERE id=%s FOR SHARE").format(self.table),
+                    (int(entity.id),),
+                ).fetchone()
+                if not live or live["version"] != versions[entity.id]:
+                    continue
                 row = conn.execute(
                     """INSERT INTO evolve_retention_candidates
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp(),clock_timestamp(),%s,%s)
@@ -371,6 +387,7 @@ class Collection:
         from psycopg import sql
 
         with self.store.transaction() as conn:
+            self.lock_entity(conn, entity_id)
             policy = self.policy(conn, policy_id)
             candidate = conn.execute(
                 """SELECT * FROM evolve_retention_candidates WHERE namespace_id=%s AND policy_id=%s AND entity_id=%s
@@ -442,6 +459,19 @@ class Collection:
             )
             if outcome != candidate["status"]:
                 self.event(conn, candidate, outcome, run_id, initiated_by)
+            if outcome in {"deleted", "missing"}:
+                others = conn.execute(
+                    """UPDATE evolve_retention_candidates SET status='missing',updated_at=clock_timestamp()
+                    WHERE namespace_id=%s AND entity_id=%s AND policy_id<>%s
+                      AND status IN ('pending','held','review')
+                      AND (%s::text IS NULL OR agent_id=%s)
+                    RETURNING *""",
+                    (self.namespace, entity_id, policy_id, self.agent_id, self.agent_id),
+                ).fetchall()
+                for other in others:
+                    # Only the policy that executed DELETE earns a deletion receipt.
+                    # Other policies observe absence, not their own successful sweep.
+                    self.event(conn, other, "missing", run_id, initiated_by)
             return {
                 "entity_id": entity_id,
                 "entity_type": candidate["entity_type"],
