@@ -204,6 +204,15 @@ class ScheduleStore(RetentionStore):
             if row is None:
                 return None
             definition = ScheduleDefinition.model_validate_json(row["definition_json"])
+            if self._policy_disabled(conn, namespace, definition.policy_id):
+                # Consume the disabled interval, including windows too old for
+                # due_time, so enabling a policy cannot replay its missed ticks.
+                self.sql(
+                    conn,
+                    "UPDATE evolve_retention_schedules SET last_schedule_at=?, condition=NULL WHERE namespace_id=? AND schedule_id=?",
+                    (max(now, dt.datetime.fromisoformat(row["last_schedule_at"])).isoformat(), namespace, schedule_id),
+                )
+                return None
             due, condition = definition.spec.due_time(dt.datetime.fromisoformat(row["last_schedule_at"]), now)
             self.sql(
                 conn,
@@ -265,6 +274,13 @@ class ScheduleStore(RetentionStore):
             if row is None or row["status"] != "queued":
                 return None
             definition = ScheduleDefinition.model_validate_json(row["definition_json"])
+            if self._policy_disabled(conn, namespace, definition.policy_id):
+                self.sql(
+                    conn,
+                    "UPDATE evolve_retention_jobs SET status='cancelled', finished_at=? WHERE namespace_id=? AND job_id=? AND status='queued'",
+                    (utc(now).isoformat(), namespace, job_id),
+                )
+                return None
             deadline = definition.spec.startingDeadlineSeconds
             if deadline is not None and (utc(now) - dt.datetime.fromisoformat(row["scheduled_at"])).total_seconds() > deadline:
                 self.sql(
@@ -347,6 +363,14 @@ class ScheduleStore(RetentionStore):
         with self.transaction() as conn:
             row = self.sql(conn, "SELECT * FROM evolve_retention_jobs WHERE namespace_id=? AND job_id=?", (namespace, job_id)).fetchone()
             return self.record(row) if row else None
+
+    def _policy_disabled(self, conn: Any, namespace: str, policy_id: str) -> bool:
+        # Do not acquire a policy lock after a schedule lock: put() acquires
+        # those locks in the opposite order. Already claimed runs may continue.
+        row = self.sql(
+            conn, "SELECT enabled FROM evolve_retention_policies WHERE namespace_id=? AND policy_id=?", (namespace, policy_id)
+        ).fetchone()
+        return row is not None and not row["enabled"]
 
     def _locked_policy(self, conn: Any, namespace: str, policy_id: str) -> Any:
         suffix = " FOR UPDATE" if self._is_postgres else ""
