@@ -908,6 +908,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#running-locally-local" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running locally (--local)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Running locally (--local)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#proxy-evolve_proxy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Proxy (EVOLVE_PROXY)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#environment-variables" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1770,6 +1798,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#running-locally-local" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running locally (--local)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Running locally (--local)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#proxy-evolve_proxy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Proxy (EVOLVE_PROXY)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#environment-variables" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2084,6 +2140,103 @@
 3. Built-in default: <code>gpt-4o</code></p>
 <p><code>EVOLVE_TIPS_MODEL</code> is still accepted as a deprecated fallback for one release cycle.</p>
 <p>If <code>EVOLVE_*_MODEL</code> are unset, set <code>EVOLVE_MODEL_NAME</code> to control all Evolve LLM calls.</p>
+<h2 id="running-locally-local">Running locally (<code>--local</code>)<a class="headerlink" href="#running-locally-local" title="Permanent link">&para;</a></h2>
+<p><code>evolve-mcp --local</code> and <code>evolve --local</code> run Evolve for one user on this machine, from one home
+directory: <code>--home DIR</code>, else <code>$EVOLVE_HOME</code>, else <code>~/.evolve</code>.</p>
+<p>Setting <code>EVOLVE_HOME</code> turns <code>--local</code> on as well, so one line in a shell profile saves giving the
+flag to every command. An agent started from that shell passes it on to the MCP servers it starts;
+an app started another way, such as an IDE opened from the dock, doesn't read the profile, so
+give its MCP config <code>--local</code> or the variable.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EVOLVE_HOME</span><span class="o">=</span>~/.evolve
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>evolve<span class="w"> </span>serve<span class="w"> </span>--transport<span class="w"> </span>sse<span class="w">     </span><span class="c1"># the same as evolve --local serve --transport sse</span>
+</code></pre></div>
+<p>Nothing else in Evolve reads <code>EVOLVE_HOME</code>. To run one command without the preset while it is set,
+unset it for that command: <code>env -u EVOLVE_HOME evolve …</code>. Without <code>--local</code> or <code>EVOLVE_HOME</code>,
+nothing changes.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>With <code>--local</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Settings</td>
+<td><code>&lt;home&gt;/config.env</code>, loaded into the environment at startup. It can hold the model and the provider's credentials (<code>LITELLM_PROXY_API_KEY</code>, <code>OPENAI_API_KEY</code>, ...) as well as <code>EVOLVE_*</code> settings, which a <code>.env</code> file in the working directory can't: <code>EVOLVE_MODEL_NAME</code> and LiteLLM's credentials are read from the environment itself. Keep it private (<code>chmod 600</code>): Evolve warns if others can read it.</td>
+</tr>
+<tr>
+<td>Data</td>
+<td>The filesystem backend, with <code>EVOLVE_DATA_DIR=&lt;home&gt;/data</code> and <code>EVOLVE_SQLITE_PATH=&lt;home&gt;/evolve.sqlite.db</code>, so the store is the same whichever directory Evolve starts in. Without <code>--local</code> both are relative to the working directory. When <code>EVOLVE_SQLITE_URI</code> names the database, <code>EVOLVE_SQLITE_PATH</code> is left unset, since it would win over the URI.</td>
+</tr>
+<tr>
+<td>Retrieval</td>
+<td><code>EVOLVE_INJECTION_MODE=retrieval</code>: guidelines are chosen by relevance to the task.</td>
+</tr>
+<tr>
+<td>Telemetry</td>
+<td><code>EVOLVE_OTEL_ENABLED=false</code>.</td>
+</tr>
+<tr>
+<td>Hooks</td>
+<td><code>&lt;home&gt;/evolve.hooks.yaml</code> when there is one; otherwise the usual lookup.</td>
+</tr>
+</tbody>
+</table>
+<p>A variable already set in the environment wins over <code>config.env</code>, and <code>config.env</code> wins over
+these defaults. A <code>${VAR}</code> in <code>config.env</code> takes the value that is used: the environment's <code>VAR</code>
+when it has one, else the file's. At startup the server prints its home directory, settings file,
+data, database, injection mode, model and proxy to stderr (never a credential's value, nor the
+user name and password in a proxy URL), with warnings for a settings file others can read, a
+local proxy, and missing credentials for the model's provider: <code>EVOLVE_CUSTOM_LLM_PROVIDER</code>'s
+when it is set, else the one the model name starts with.</p>
+<p>The server also checks, in the background, that its models answer: it sends each model it is
+configured with (the guidelines, conflict resolution and fact extraction models, each once) one
+small request, through the same proxy as its other calls, and prints a line for each to stderr:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>LLM check: litellm_proxy/my-model answered in 1.0 s
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>warning: LLM check: litellm_proxy/my-model did not answer (0.4 s): InternalServerError: Litellm_proxyException - Connection error. Caused by ConnectError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate
+</code></pre></div>
+<p>A failure names the error it started from, with any credential's value taken out, and the server
+keeps running. Each request carries a random word, so a gateway that caches replies can't answer
+it from its cache. <code>EVOLVE_LLM_CHECK=false</code> turns the check off; <code>EVOLVE_LLM_CHECK=true</code> turns it
+on for a server started without <code>--local</code>.</p>
+<p>Give <code>--local</code> to <code>evolve</code> before the command: <code>evolve --local entities list &lt;namespace&gt;</code>. With
+<code>EVOLVE_HOME</code> set, leave it out: <code>evolve entities list &lt;namespace&gt;</code>.</p>
+<p><code>evolve serve</code> runs the same server as <code>evolve-mcp</code>, with the same options; <code>evolve-mcp</code> stays the
+command MCP clients launch.</p>
+<h3 id="proxy-evolve_proxy">Proxy (<code>EVOLVE_PROXY</code>)<a class="headerlink" href="#proxy-evolve_proxy" title="Permanent link">&para;</a></h3>
+<p>Evolve's outbound connections (its LLM calls, and others such as downloading its embedding model)
+use the proxy in <code>HTTPS_PROXY</code>, <code>HTTP_PROXY</code> and <code>ALL_PROXY</code>, like most programs; when both
+spellings of one are set, the lowercase one wins, even when it is empty. An agent routed
+through a local proxy passes those variables to everything it starts, an MCP server included, so
+Evolve's own calls can end up recorded with the agent's traffic. <code>EVOLVE_PROXY</code> chooses, with or
+without <code>--local</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Evolve's connections</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>inherit</code> (default)</td>
+<td>Use whatever proxy the environment sets</td>
+</tr>
+<tr>
+<td><code>none</code></td>
+<td>Go direct: the proxy variables are removed, in both cases, before anything reads them, and <code>NO_PROXY=*</code> is set, so the system's proxy settings (on macOS and Windows) aren't used either</td>
+</tr>
+<tr>
+<td>a URL, e.g. <code>http://proxy.example:3128</code></td>
+<td>Use that proxy</td>
+</tr>
+</tbody>
+</table>
+<p>When the environment's proxy, for HTTPS or for HTTP, is a loopback address and <code>EVOLVE_PROXY</code>
+isn't set, the server says so at startup; set <code>EVOLVE_PROXY=none</code> or <code>inherit</code> to choose. Once applied, <code>EVOLVE_PROXY</code> is
+removed from Evolve's environment: clients such as urllib and botocore read any variable ending in
+<code>_proxy</code> as the proxy for the scheme its prefix names.</p>
 <h2 id="environment-variables">Environment Variables<a class="headerlink" href="#environment-variables" title="Permanent link">&para;</a></h2>
 <p>All configuration variables are prefixed with <code>EVOLVE_</code>.</p>
 <h3 id="general-settings">General Settings<a class="headerlink" href="#general-settings" title="Permanent link">&para;</a></h3>
@@ -2211,6 +2364,11 @@
 <td><code>evolve-mcp</code> over stdio only: also serve the Web UI and REST API on <code>127.0.0.1:8000</code>, which has no authentication. Read as a boolean like the other <code>EVOLVE_</code> switches: <code>false</code>, <code>0</code>, <code>no</code>, <code>off</code>, <code>f</code> or <code>n</code> turns it off. An unrecognised value also turns it off and logs a warning; an empty or whitespace-only value counts as unset, so it does not override <code>.env</code>. <code>--dashboard</code> / <code>--no-dashboard</code> on the command line take precedence</td>
 <td><code>true</code></td>
 </tr>
+<tr>
+<td><code>EVOLVE_LLM_CHECK</code></td>
+<td>When a server starts, check in the background that its models answer, and print the result to stderr — see <a href="#running-locally---local">Running locally</a>. <code>false</code>, <code>0</code>, <code>no</code>, <code>off</code>, <code>f</code> or <code>n</code> turns it off; any other value, on</td>
+<td>on with <code>--local</code> or <code>EVOLVE_HOME</code>, else off</td>
+</tr>
 </tbody>
 </table>
 <h3 id="trajectory-limits">Trajectory limits<a class="headerlink" href="#trajectory-limits" title="Permanent link">&para;</a></h3>
@@ -2226,9 +2384,9 @@ rendered as its first 50 steps, and the 150 that follow — including whatever t
 finished with — are not in the prompt at all. A run's outcome is at its end, so a guideline
 mined from the head alone can state an approach that the run went on to abandon.
 <code>EVOLVE_TRAJECTORY_TAIL_STEPS</code> carves part of the budget out for the end:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="c1"># 40 steps from the start, 10 from the end, the middle replaced by a marker</span>
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nv">EVOLVE_TRAJECTORY_MAX_STEPS</span><span class="o">=</span><span class="m">50</span>
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="nv">EVOLVE_TRAJECTORY_TAIL_STEPS</span><span class="o">=</span><span class="m">10</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># 40 steps from the start, 10 from the end, the middle replaced by a marker</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="nv">EVOLVE_TRAJECTORY_MAX_STEPS</span><span class="o">=</span><span class="m">50</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="nv">EVOLVE_TRAJECTORY_TAIL_STEPS</span><span class="o">=</span><span class="m">10</span>
 </code></pre></div>
 <p>The tail comes <strong>out of</strong> <code>EVOLVE_TRAJECTORY_MAX_STEPS</code>, not on top of it, so the prompt
 never holds more than that many steps; the omitted middle is announced in the prompt as
@@ -2282,14 +2440,14 @@ attempt".</p>
 <p>A processing profile can set it per profile, as <code>guidelines_prompt</code> in the
 <code>evolve.guidelines</code> processor's config, so one namespace can try a prompt while the rest keep
 the default:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>evolve<span class="w"> </span>processing-profiles<span class="w"> </span>get<span class="w"> </span>cortex<span class="w"> </span>&gt;<span class="w"> </span>current.json
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="c1"># apply takes a definition, not get&#39;s output, and replaces the whole definition, so this keeps</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="c1"># the profile&#39;s other settings and changes only the prompt. Only evolve.guidelines takes</span>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="c1"># guidelines_prompt, so other processors keep their config as it is.</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>jq<span class="w"> </span><span class="s1">&#39;{processors: [.manifest.processors[] | {id, plugin, config: (</span>
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="s1">      if .plugin == &quot;evolve.guidelines&quot; then .config + {guidelines_prompt: &quot;mine&quot;} else .config end)}]}&#39;</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">  </span>current.json<span class="w"> </span>&gt;<span class="w"> </span>profile.json
-<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>evolve<span class="w"> </span>processing-profiles<span class="w"> </span>apply<span class="w"> </span>cortex<span class="w"> </span>--file<span class="w"> </span>profile.json<span class="w"> </span>--expected-revision<span class="w"> </span><span class="s2">&quot;</span><span class="k">$(</span>jq<span class="w"> </span>.revision<span class="w"> </span>current.json<span class="k">)</span><span class="s2">&quot;</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>evolve<span class="w"> </span>processing-profiles<span class="w"> </span>get<span class="w"> </span>cortex<span class="w"> </span>&gt;<span class="w"> </span>current.json
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="c1"># apply takes a definition, not get&#39;s output, and replaces the whole definition, so this keeps</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="c1"># the profile&#39;s other settings and changes only the prompt. Only evolve.guidelines takes</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="c1"># guidelines_prompt, so other processors keep their config as it is.</span>
+<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>jq<span class="w"> </span><span class="s1">&#39;{processors: [.manifest.processors[] | {id, plugin, config: (</span>
+<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="s1">      if .plugin == &quot;evolve.guidelines&quot; then .config + {guidelines_prompt: &quot;mine&quot;} else .config end)}]}&#39;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">  </span>current.json<span class="w"> </span>&gt;<span class="w"> </span>profile.json
+<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>evolve<span class="w"> </span>processing-profiles<span class="w"> </span>apply<span class="w"> </span>cortex<span class="w"> </span>--file<span class="w"> </span>profile.json<span class="w"> </span>--expected-revision<span class="w"> </span><span class="s2">&quot;</span><span class="k">$(</span>jq<span class="w"> </span>.revision<span class="w"> </span>current.json<span class="k">)</span><span class="s2">&quot;</span>
 </code></pre></div>
 <p>Profiles can be written remotely (MCP, REST), so they can only name prompts already in place,
 and <code>EVOLVE_GUIDELINES_PROMPTS_DIR</code> itself is set only by the environment. An unknown name is
@@ -2448,10 +2606,10 @@ re-clusters the namespace after each round, stops after a round that merges noth
 does not send the same merge's outputs back to the model together.
 Each round re-embeds the whole namespace, which on CPU takes minutes for thousands of long
 guidelines.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>evolve<span class="w"> </span>entities<span class="w"> </span>consolidate<span class="w"> </span>my-ns<span class="w"> </span>--cluster-key<span class="w"> </span>guideline_text<span class="w"> </span>--threshold<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">    </span>--max-cluster-size<span class="w"> </span><span class="m">20</span><span class="w"> </span>--max-rounds<span class="w"> </span><span class="m">3</span><span class="w">            </span><span class="c1"># dry run: lists round-1 clusters</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>evolve<span class="w"> </span>entities<span class="w"> </span>consolidate<span class="w"> </span>my-ns<span class="w"> </span>--cluster-key<span class="w"> </span>guideline_text<span class="w"> </span>--threshold<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span>--max-cluster-size<span class="w"> </span><span class="m">20</span><span class="w"> </span>--max-rounds<span class="w"> </span><span class="m">3</span><span class="w"> </span>--no-dry-run
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>evolve<span class="w"> </span>entities<span class="w"> </span>consolidate<span class="w"> </span>my-ns<span class="w"> </span>--cluster-key<span class="w"> </span>guideline_text<span class="w"> </span>--threshold<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">    </span>--max-cluster-size<span class="w"> </span><span class="m">20</span><span class="w"> </span>--max-rounds<span class="w"> </span><span class="m">3</span><span class="w">            </span><span class="c1"># dry run: lists round-1 clusters</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>evolve<span class="w"> </span>entities<span class="w"> </span>consolidate<span class="w"> </span>my-ns<span class="w"> </span>--cluster-key<span class="w"> </span>guideline_text<span class="w"> </span>--threshold<span class="w"> </span><span class="m">0</span>.85<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span>--max-cluster-size<span class="w"> </span><span class="m">20</span><span class="w"> </span>--max-rounds<span class="w"> </span><span class="m">3</span><span class="w"> </span>--no-dry-run
 </code></pre></div>
 <p><strong>Originals that cannot be deleted.</strong> After writing a merged guideline, consolidation deletes
 its originals. If a delete is vetoed (for example by the <code>legal_hold</code> plugin) or fails, the
@@ -2622,14 +2780,14 @@ not, and the original is then merged again.</p>
 </tbody>
 </table>
 <h3 id="switching-backends">Switching Backends<a class="headerlink" href="#switching-backends" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># Use Milvus backend (default)</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EVOLVE_BACKEND</span><span class="o">=</span>milvus
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="c1"># Use Filesystem backend</span>
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EVOLVE_BACKEND</span><span class="o">=</span>filesystem
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="c1"># Use Postgres backend</span>
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EVOLVE_BACKEND</span><span class="o">=</span>postgres
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="c1"># Use Milvus backend (default)</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EVOLVE_BACKEND</span><span class="o">=</span>milvus
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="c1"># Use Filesystem backend</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EVOLVE_BACKEND</span><span class="o">=</span>filesystem
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="c1"># Use Postgres backend</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EVOLVE_BACKEND</span><span class="o">=</span>postgres
 </code></pre></div>
 <h3 id="filesystem-backend-details">Filesystem Backend Details<a class="headerlink" href="#filesystem-backend-details" title="Permanent link">&para;</a></h3>
 <p>The filesystem backend stores all data in JSON files - one file per namespace. This is ideal for:
@@ -2639,37 +2797,37 @@ not, and the original is then merged again.</p>
 - Quick prototyping without embedding model overhead</p>
 <p><strong>JSON File Structure:</strong></p>
 <p>Each namespace is stored as <code>&lt;data_dir&gt;/&lt;namespace_id&gt;.json</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="p">{</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;my_guidelines&quot;</span><span class="p">,</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">&quot;created_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-01-13T21:29:51.986882+00:00&quot;</span><span class="p">,</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span><span class="nt">&quot;entities&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">    </span><span class="p">{</span>
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1&quot;</span><span class="p">,</span>
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">      </span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;guideline&quot;</span><span class="p">,</span>
-<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="w">      </span><span class="nt">&quot;content&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Always write tests before code&quot;</span><span class="p">,</span>
-<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="w">      </span><span class="nt">&quot;created_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-01-13T21:30:00.023283+00:00&quot;</span><span class="p">,</span>
-<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">      </span><span class="nt">&quot;metadata&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
-<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">    </span><span class="p">}</span>
-<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="w">  </span><span class="p">],</span>
-<a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="w">  </span><span class="nt">&quot;next_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span>
-<a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="p">{</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;my_guidelines&quot;</span><span class="p">,</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span><span class="nt">&quot;created_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-01-13T21:29:51.986882+00:00&quot;</span><span class="p">,</span>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">  </span><span class="nt">&quot;entities&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">    </span><span class="p">{</span>
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1&quot;</span><span class="p">,</span>
+<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="w">      </span><span class="nt">&quot;type&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;guideline&quot;</span><span class="p">,</span>
+<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="w">      </span><span class="nt">&quot;content&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Always write tests before code&quot;</span><span class="p">,</span>
+<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="w">      </span><span class="nt">&quot;created_at&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2026-01-13T21:30:00.023283+00:00&quot;</span><span class="p">,</span>
+<a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a><span class="w">      </span><span class="nt">&quot;metadata&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
+<a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a><span class="w">    </span><span class="p">}</span>
+<a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a><span class="w">  </span><span class="p">],</span>
+<a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a><span class="w">  </span><span class="nt">&quot;next_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span>
+<a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a><span class="p">}</span>
 </code></pre></div>
 <h2 id="low-code-tracing-phoenix-integration">Low-Code Tracing (Phoenix Integration)<a class="headerlink" href="#low-code-tracing-phoenix-integration" title="Permanent link">&para;</a></h2>
 <p>Evolve provides easy integration with Phoenix for tracing LLM calls.</p>
 <h3 id="installation">Installation<a class="headerlink" href="#installation" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>pip<span class="w"> </span>install<span class="w"> </span>evolve<span class="o">[</span>tracing<span class="o">]</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>pip<span class="w"> </span>install<span class="w"> </span>evolve<span class="o">[</span>tracing<span class="o">]</span>
 </code></pre></div>
 <h3 id="usage">Usage<a class="headerlink" href="#usage" title="Permanent link">&para;</a></h3>
 <p>First, enable auto-mode by setting the environment variable:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EVOLVE_AUTO_ENABLED</span><span class="o">=</span><span class="nb">true</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EVOLVE_AUTO_ENABLED</span><span class="o">=</span><span class="nb">true</span>
 </code></pre></div>
 <p>Then, add one import at the top of your agent to trigger the patching:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="k">try</span><span class="p">:</span>
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>    <span class="kn">import</span><span class="w"> </span><span class="nn">altk_evolve.auto</span> <span class="c1"># noqa: F401</span>
-<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="k">except</span> <span class="ne">ImportError</span><span class="p">:</span>
-<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>    <span class="k">pass</span>
-<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>
-<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="c1"># Your existing code unchanged...</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="k">try</span><span class="p">:</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>    <span class="kn">import</span><span class="w"> </span><span class="nn">altk_evolve.auto</span> <span class="c1"># noqa: F401</span>
+<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="k">except</span> <span class="ne">ImportError</span><span class="p">:</span>
+<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>    <span class="k">pass</span>
+<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>
+<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="c1"># Your existing code unchanged...</span>
 </code></pre></div>
 <h3 id="tracing-environment-variables">Tracing Environment Variables<a class="headerlink" href="#tracing-environment-variables" title="Permanent link">&para;</a></h3>
 <table>
