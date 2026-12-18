@@ -30,6 +30,7 @@ def fastembed(monkeypatch):
     monkeypatch.setitem(sys.modules, "fastembed", SimpleNamespace(TextEmbedding=FakeTextEmbedding))
     monkeypatch.setenv("EVOLVE_EMBEDDING_PROVIDER", "fastembed")
     monkeypatch.setenv("FASTEMBED_CACHE_PATH", "/existing/cache")
+    monkeypatch.delenv("FASTEMBED_THREADS", raising=False)
     return FakeTextEmbedding
 
 
@@ -37,7 +38,7 @@ def fastembed(monkeypatch):
 def test_fastembed_contract_and_cache(fastembed, mock_sentence_transformer):
     model = get_embedding_model("BAAI/bge-small-en-v1.5")
     assert model is get_embedding_model("BAAI/bge-small-en-v1.5")
-    assert fastembed.calls == [{"model_name": "BAAI/bge-small-en-v1.5", "cache_dir": "/existing/cache"}]
+    assert fastembed.calls == [{"model_name": "BAAI/bge-small-en-v1.5", "cache_dir": "/existing/cache", "threads": 1}]
     assert model.get_sentence_embedding_dimension() == 3
     assert model.encode("same").shape == (3,)
     assert model.encode([]).shape == (0, 3)
@@ -93,6 +94,7 @@ def test_fastembed_rejects_remote_code(fastembed):
 @pytest.mark.unit
 def test_sentence_transformers_explicit_provider(monkeypatch, mock_sentence_transformer):
     monkeypatch.setenv("EVOLVE_EMBEDDING_PROVIDER", "sentence_transformers")
+    monkeypatch.setenv("FASTEMBED_THREADS", "3")
     get_embedding_model("custom-model", trust_remote_code=True)
     mock_sentence_transformer.assert_called_once_with("custom-model", trust_remote_code=True)
 
@@ -153,3 +155,24 @@ def test_supported_fastembed_model_preserves_original_value_error(fastembed, mon
     monkeypatch.setattr(fastembed, "__init__", reject)
     with pytest.raises(ValueError, match="^Invalid model cache$"):
         get_embedding_model("BAAI/bge-small-en-v1.5")
+
+
+@pytest.mark.unit
+def test_fastembed_thread_override_is_part_of_cache_key(fastembed, monkeypatch):
+    first = get_embedding_model("BAAI/bge-small-en-v1.5")
+    monkeypatch.setenv("FASTEMBED_THREADS", "2")
+    second = get_embedding_model("BAAI/bge-small-en-v1.5")
+    assert second is not first
+    assert second is get_embedding_model("BAAI/bge-small-en-v1.5")
+    assert [call["threads"] for call in fastembed.calls] == [1, 2]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "unbounded"])
+def test_fastembed_rejects_invalid_thread_limit(fastembed, monkeypatch, value):
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("FASTEMBED_THREADS", value)
+    with pytest.raises(ValidationError):
+        get_embedding_model("BAAI/bge-small-en-v1.5")
+    assert not fastembed.calls

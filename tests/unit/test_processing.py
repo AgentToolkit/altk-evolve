@@ -1466,7 +1466,9 @@ def test_duplicate_discovery_isolated_from_builtins(monkeypatch):
     assert registry.get("evolve.guidelines") is GuidelineProcessor
     with pytest.raises(ProcessingError, match="Duplicate"):
         registry.get("broken")
-    assert all("error" in item for item in registry.inventory())
+    inventory = {item["id"]: item for item in registry.inventory()}
+    assert "error" in inventory["broken"] and "error" in inventory["evolve.guidelines"]
+    assert "error" not in inventory["evolve.facts"]
     for entry in entries:
         entry.load.assert_not_called()
 

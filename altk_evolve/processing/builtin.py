@@ -204,3 +204,42 @@ class GuidelineProcessor:
             for guideline in result.guidelines
         ]
         return ProcessorResult(entities=entities, enable_conflict_resolution=True)
+
+
+class FactConfig(BaseModel):
+    use_categorization: bool = False
+    model: str = Field(default_factory=lambda: _llm_settings().fact_extraction_model)
+    custom_llm_provider: str | None = Field(default_factory=lambda: _llm_settings().custom_llm_provider)
+
+
+class FactProcessor:
+    """Native fact extraction applied only to newly contributed messages."""
+
+    id: ClassVar[str] = "evolve.facts"
+    version: ClassVar[str] = "1"
+    api_version: ClassVar[int] = 1
+    config_model: ClassVar[type[BaseModel]] = FactConfig
+    config: FactConfig
+
+    @classmethod
+    def from_config(cls, config: BaseModel) -> Self:
+        instance = cls()
+        instance.config = FactConfig.model_validate(config)
+        return instance
+
+    def process(self, trajectory, *, context):
+        from altk_evolve.llm.fact_extraction.fact_extraction import extract_facts_from_messages
+
+        messages = [message for message in trajectory.messages if message.get("role") == "user" and message.get("content")]
+        if not messages:
+            return ProcessorResult()
+        facts = extract_facts_from_messages(
+            messages,
+            use_categorization=self.config.use_categorization,
+            model=self.config.model,
+            custom_llm_provider=self.config.custom_llm_provider,
+        )
+        return ProcessorResult(
+            entities=[Entity(type="fact", content=fact if isinstance(fact, str) else fact.content) for fact in facts],
+            enable_conflict_resolution=False,
+        )

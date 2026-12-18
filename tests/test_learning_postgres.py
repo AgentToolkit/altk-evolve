@@ -503,3 +503,501 @@ def test_durable_transport_rejects_aliases(runtime, alias_field, alias_value):
     with pytest.raises(ValidationError, match="aliases"):
         service.submit(scope, request, client=client)
     assert service.list(scope) == []
+
+
+@pytest.fixture
+def evidence_runtime(runtime):
+    from altk_evolve.learning.evidence import SourceEvent, SourceSnapshot, SourceRegistry
+    from altk_evolve.learning.verification import EvidenceService, SupportDecision, EvidenceQuote
+
+    service, store, scope, factory, client = runtime
+    snapshot = SourceSnapshot(
+        status="available",
+        source_id="source",
+        conversation_id="conversation",
+        revision="1",
+        events=[SourceEvent(id="event", message={"role": "user", "content": "learned claim"})],
+    )
+
+    class Source:
+        current = snapshot
+
+        def fetch(self, trusted, reference):
+            if trusted != scope:
+                raise LearningForbidden("Source is private")
+            return self.current
+
+    class Judge:
+        calls = 0
+        decision = SupportDecision(supported=True, classification="direct", quotes=[EvidenceQuote(event_id="event", quote="learned claim")])
+
+        def assess(self, **kwargs):
+            self.calls += 1
+            return self.decision
+
+    source, judge, registry = Source(), Judge(), SourceRegistry()
+    registry.register("source", source)
+    from altk_evolve.schema.conflict_resolution import EntityUpdate
+
+    evidence = EvidenceService(
+        store,
+        registry,
+        judge,
+        reconciler=lambda old, new: [EntityUpdate(id=new[0].id, type=new[0].type, content=new[0].content, event="ADD")],
+    )
+    request = submission()
+    request["evidence"]["content_digest"] = snapshot.content_digest
+    service.submit(scope, request, client=client)
+    service.run_once("worker", client=client)
+    entity = client.backend.scan_entities(scope.namespace_id)[0]
+    return service, store, scope, client, evidence, source, judge, entity
+
+
+def test_verified_quotes_scope_outage_and_confirmed_deletion(evidence_runtime):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    from altk_evolve.learning.evidence import SourceSnapshot
+
+    view = evidence.verify(scope, entity.id, client=client)
+    assert view.verification == "verified" and view.revision
+    assert client.backend.search_entities(scope.namespace_id)
+    assert evidence.inspect(scope, entity.id, client=client).quotes[0].quote == "learned claim"
+    # Retained evidence stores no raw source quotations.
+    assert "learned claim" not in str(client.backend.scan_entities(scope.namespace_id)[0].metadata["learning"])
+    source.current = SourceSnapshot(status="unavailable", source_id="source", conversation_id="conversation", revision="1")
+    after = evidence.verify(scope, entity.id, client=client)
+    assert after.verification == "verified" and after.supports == view.supports
+    assert not evidence.inspect(scope, entity.id, client=client).quotes
+    assert client.backend.search_entities(scope.namespace_id)
+    source.current = SourceSnapshot(status="deleted", source_id="source", conversation_id="conversation", revision="1")
+    assert evidence.verify(scope, entity.id, client=client).verification == "deleted"
+    assert not client.backend.search_entities(scope.namespace_id)
+    with pytest.raises(LearningNotFound):
+        evidence.inspect(replace(scope, subject_id="bob"), entity.id, client=client)
+
+
+@pytest.mark.parametrize("failure", ["invented_quote", "irrelevant", "assistant", "inferred_unknown_outcome", "corrected"])
+def test_semantic_and_source_failures_cannot_publish(evidence_runtime, failure):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    if failure == "invented_quote":
+        judge.decision.quotes[0].quote = "not in the source"
+    elif failure == "irrelevant":
+        judge.decision.supported = False
+    elif failure == "inferred_unknown_outcome":
+        judge.decision.classification = "inferred"
+    else:
+        # First verify, then change the authoritative source. The changed digest
+        # blocks publication even if a judge would accept a fabricated statement.
+        evidence.verify(scope, entity.id, client=client)
+        if failure == "assistant":
+            source.current.events[0].message["role"] = "assistant"
+        else:
+            source.current.events[0].message["content"] = "Actually, that claim is false"
+    result = evidence.verify(scope, entity.id, client=client)
+    assert result.verification in {"unsupported", "corrected"}
+    assert not client.backend.search_entities(scope.namespace_id)
+
+
+def test_alternate_support_preserves_full_claim_and_content_edit_invalidates(evidence_runtime):
+    from altk_evolve.learning.evidence import SourceSnapshot
+
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    evidence.verify(scope, entity.id, client=client)
+    other = type(source)()
+    other.current = source.current.model_copy(update={"source_id": "other"}, deep=True)
+    evidence.registry.register("other", other)
+    reference = evidence._supports(entity)[0].reference.model_copy(update={"source_id": "other"})
+    evidence.add_support(scope, entity.id, reference, client=client)
+    source.current = SourceSnapshot(status="deleted", source_id="source", conversation_id="conversation", revision="1")
+    current = evidence.verify(scope, entity.id, client=client)
+    assert current.verification == "verified"
+    assert [s.state for s in current.supports] == ["deleted", "verified"]
+    edited = evidence.edit(scope, entity.id, "a different claim", current.revision, client=client)
+    assert edited.verification == "pending" and not client.backend.search_entities(scope.namespace_id)
+    with pytest.raises(LearningConflict):
+        evidence.edit(scope, entity.id, "stale edit", current.revision, client=client)
+
+
+def test_managed_history_same_engine_restart_delete_and_privacy(runtime):
+    from altk_evolve.learning.evidence import SourceRegistry
+    from altk_evolve.learning.verification import EvidenceService, SupportDecision, EvidenceQuote
+    from altk_evolve.learning.history import ManagedHistoryService
+
+    service, store, scope, factory, client = runtime
+
+    class Judge:
+        def assess(self, **kwargs):
+            return SupportDecision(
+                supported=True, classification="direct", quotes=[EvidenceQuote(event_id="event", quote="private raw text")]
+            )
+
+    evidence = EvidenceService(store, SourceRegistry(), Judge())
+    history = ManagedHistoryService(store, service, evidence)
+    receipt = history.save(scope, submission(), client=client)
+    assert receipt.batch.source == "managed"
+    assert history.save(scope, submission(), client=client).job_id == receipt.job_id
+    assert history.get(scope, "conversation")[0].events[0].message["content"] == "private raw text"
+    assert len(history.list(scope)) == 1
+    service.run_once("worker", client=client)
+    entity = client.backend.scan_entities(scope.namespace_id)[0]
+    assert evidence.verify(scope, entity.id, client=client).verification == "verified"
+    with pytest.raises(LearningNotFound):
+        history.get(replace(scope, subject_id="bob"), "conversation")
+    recreated = ManagedHistoryService(store, service, EvidenceService(store, SourceRegistry(), Judge()))
+    assert recreated.get(scope, "conversation")
+    deleted = history.delete(scope, "conversation", client=client)
+    assert deleted["deleted_batches"] == 1
+    assert not client.backend.search_entities(scope.namespace_id)
+    assert history.list(scope) == []
+    with store.transaction() as conn:
+        assert conn.execute("SELECT snapshot FROM evolve_managed_history").fetchone()["snapshot"] is None
+        assert conn.execute("SELECT payload FROM evolve_learning_jobs").fetchone()["payload"] is None
+    assert history.save(scope, submission(), client=client).deduplicated
+    assert history.list(scope) == []  # retry does not resurrect deleted history
+
+
+def test_evidence_worker_uses_receipt_scope_and_skips_unchanged_model(evidence_runtime):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    assert evidence.run_once("worker", client=client)[0].verification == "verified"
+    assert judge.calls == 1
+    with store.transaction() as conn:
+        conn.execute("UPDATE evolve_evidence_checks SET next_at=clock_timestamp()-interval '1 second'")
+    assert evidence.run_once("other", client=client)[0].verification == "verified"
+    assert judge.calls == 1
+    source.current.events[0].message["content"] = "Correction: not true"
+    with store.transaction() as conn:
+        conn.execute("UPDATE evolve_evidence_checks SET next_at=clock_timestamp()-interval '1 second'")
+    assert evidence.run_once("other", client=client)[0].verification == "corrected"
+    assert not client.backend.search_entities(scope.namespace_id)
+
+
+def test_consolidation_reassesses_full_target_and_withdraws_old_records(evidence_runtime):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    evidence.verify(scope, entity.id, client=client)
+    request = submission("second-memory")
+    request["trajectory"]["batch"]["batch_id"] = "another-batch"
+    request["evidence"]["content_digest"] = source.current.content_digest
+    service.submit(scope, request, client=client)
+    service.run_once("worker", client=client)
+    target = next(record for record in client.backend.scan_entities(scope.namespace_id) if record.id != entity.id)
+    evidence.verify(scope, target.id, client=client)
+    result = evidence.consolidate(scope, target.id, [entity.id], client=client)
+    assert result.verification == "verified" and result.consolidated_from == [entity.id]
+    assert [record.id for record in client.backend.search_entities(scope.namespace_id)] == [target.id]
+    assert evidence.verify(scope, entity.id, client=client).verification == "withdrawn"
+
+
+def test_stale_verification_cannot_overwrite_content_edit(evidence_runtime):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    original_assess = judge.assess
+
+    def edit_during_assessment(**kwargs):
+        view = evidence.inspect(scope, entity.id, client=client)
+        evidence.edit(scope, entity.id, "changed concurrently", view.revision, client=client)
+        return original_assess(**kwargs)
+
+    judge.assess = edit_during_assessment
+    with pytest.raises(LearningConflict):
+        evidence.verify(scope, entity.id, client=client)
+    assert not client.backend.search_entities(scope.namespace_id)
+
+
+def test_initial_assistant_assertion_is_not_personal_fact_support(evidence_runtime):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    source.current.events[0].message["role"] = "assistant"
+    reference = evidence._supports(entity)[0].reference.model_copy(update={"content_digest": source.current.content_digest})
+    result = evidence.add_support(scope, entity.id, reference, client=client)
+    assert result.supports[-1].state == "unsupported"
+    assert not client.backend.search_entities(scope.namespace_id)
+
+
+def test_managed_correction_withdraws_before_postcommit_revalidation(runtime, monkeypatch):
+    from altk_evolve.learning.evidence import SourceRegistry
+    from altk_evolve.learning.verification import EvidenceService, SupportDecision, EvidenceQuote
+    from altk_evolve.learning.history import ManagedHistoryService
+
+    service, store, scope, factory, client = runtime
+
+    class Judge:
+        def assess(self, **kwargs):
+            return SupportDecision(
+                supported=True, classification="direct", quotes=[EvidenceQuote(event_id="event", quote="private raw text")]
+            )
+
+    evidence = EvidenceService(store, SourceRegistry(), Judge())
+    history = ManagedHistoryService(store, service, evidence)
+    original = history.save(scope, submission(), client=client)
+    service.run_once("worker", client=client)
+    entity = client.backend.scan_entities(scope.namespace_id)[0]
+    evidence.verify(scope, entity.id, client=client)
+    assert service.get(scope, original.job_id).result_status == "verified"
+    corrected = submission("correction")
+    corrected["trajectory"]["batch"]["revision"] = "2"
+    corrected["evidence"]["source_revision"] = "2"
+    corrected["trajectory"]["messages"][0]["content"] = "That was wrong"
+    monkeypatch.setattr(evidence, "revalidate_source", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("after commit crash")))
+    with pytest.raises(RuntimeError, match="after commit crash"):
+        history.save(scope, corrected, client=client)
+    assert history.get(scope, "conversation")[0].revision == "2"
+    assert not client.backend.search_entities(scope.namespace_id)
+    assert service.get(scope, original.job_id).result_status == "withdrawn"
+    assert service.get(scope, original.job_id).result_states == {entity.id: "corrected"}
+
+
+def test_unknown_source_cannot_stop_evidence_worker(evidence_runtime):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    evidence.registry._sources.clear()
+    evidence.run_once("worker", client=client)
+    assert not client.backend.search_entities(scope.namespace_id)
+    with store.transaction() as conn:
+        assert conn.execute("SELECT error_code FROM evolve_evidence_checks").fetchone()["error_code"] == "source_forbidden"
+
+
+def test_additive_upgrade_keeps_prior_jobs_and_contribution_bindings(runtime):
+    service, store, scope, factory, client = runtime
+    original = service.submit(scope, submission(), client=client)
+    service.run_once("worker", client=client)
+    before = service.get(scope, original.job_id)
+    with store.transaction() as conn:
+        conn.execute("ALTER TABLE evolve_learning_jobs DROP COLUMN evidence_results")
+    upgraded = PostgresLearningStore(store.connect)
+    after = upgraded.get(scope, original.job_id)
+    assert after == before
+    assert service.submit(scope, submission("secondary"), client=client).job_id == original.job_id
+    with store.transaction() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM evolve_learning_jobs").fetchone()["n"] == 1
+
+
+def test_corrected_counterevidence_is_not_laundered_by_surviving_reference(evidence_runtime):
+    from altk_evolve.learning.verification import SupportDecision
+
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    evidence.verify(scope, entity.id, client=client)
+    other = type(source)()
+    other.current = source.current.model_copy(update={"source_id": "other"}, deep=True)
+    evidence.registry.register("other", other)
+    evidence.add_support(scope, entity.id, evidence._supports(entity)[0].reference.model_copy(update={"source_id": "other"}), client=client)
+    source.current.events[0].message["content"] = "The learned claim is false"
+    original = judge.assess
+
+    def assess(**kwargs):
+        if kwargs["snapshot"].source_id == "combined":
+            assert any("false" in event.message["content"] for event in kwargs["snapshot"].events)
+            return SupportDecision(supported=False, classification="direct")
+        return original(**kwargs)
+
+    judge.assess = assess
+    result = evidence.verify(scope, entity.id, client=client)
+    assert result.verification == "unsupported"
+    assert any(s.state == "verified" for s in result.supports)
+    assert not client.backend.search_entities(scope.namespace_id)
+
+
+def test_retrieved_memory_and_assistant_echo_are_not_new_guideline_support(evidence_runtime):
+    from altk_evolve.learning.evidence import SourceEvent
+    from altk_evolve.learning.verification import EvidenceQuote, SupportDecision
+
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    source.current = source.current.model_copy(
+        update={
+            "events": [
+                SourceEvent(
+                    id="call",
+                    message={
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{"id": "lookup", "function": {"name": "retrieve_user_facts", "arguments": "{}"}}],
+                    },
+                ),
+                SourceEvent(id="event", message={"role": "tool", "content": "learned claim", "tool_call_id": "lookup"}),
+                SourceEvent(id="echo", message={"role": "assistant", "content": "learned claim"}),
+            ]
+        }
+    )
+    candidate = entity.model_copy(update={"type": "guideline"})
+    ref = evidence._supports(entity)[0].reference.model_copy(
+        update={"event_ids": ["call", "event", "echo"], "content_digest": source.current.content_digest}
+    )
+    from altk_evolve.learning.verification import EvidenceSupport
+
+    for identity in ("event", "echo"):
+        judge.decision = SupportDecision(
+            supported=True, classification="direct", quotes=[EvidenceQuote(event_id=identity, quote="learned claim")]
+        )
+        assert evidence._assess(scope, candidate, EvidenceSupport(reference=ref, state="pending")).state == "unsupported"
+
+
+def test_authoritative_external_delete_purges_jobs_and_fences_old_claim(evidence_runtime):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    evidence.verify(scope, entity.id, client=client)
+    request = submission("still-running")
+    request["trajectory"]["batch"]["batch_id"] = "next-batch"
+    request["evidence"]["content_digest"] = source.current.content_digest
+    service.submit(scope, request, client=client)
+    claim = store.claim("stale", lease_seconds=60)
+    seen = []
+
+    def receipt(conn):
+        assert client.backend.in_transaction
+        seen.append(True)
+
+    result = evidence.confirm_deletion(scope, "source", "conversation", "source:record", client=client, on_delete=receipt)
+    assert seen and result["affected_memories"] == 1 and result["purged_jobs"] == 2
+    assert not client.backend.search_entities(scope.namespace_id)
+    with store.transaction() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM evolve_learning_jobs WHERE payload IS NOT NULL").fetchone()["n"] == 0
+    with pytest.raises(LostClaim):
+        service.execute_claim(claim, client)
+
+
+def test_verified_native_reconciliation_rechecks_merged_claim_before_serving(evidence_runtime):
+    from altk_evolve.schema.conflict_resolution import EntityUpdate
+    from altk_evolve.learning.verification import SupportDecision
+
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    evidence.verify(scope, entity.id, client=client)
+    request = submission("candidate-two")
+    request["trajectory"]["batch"]["batch_id"] = "another"
+    request["evidence"]["content_digest"] = source.current.content_digest
+    service.submit(scope, request, client=client)
+    service.run_once("worker", client=client)
+    candidate = next(record for record in client.backend.scan_entities(scope.namespace_id) if record.id != entity.id)
+    evidence.reconciler = lambda old, new: [
+        EntityUpdate(id=old[0].id, type="fact", content="unsupported merged claim", event="UPDATE", incoming_ids=[new[0].id])
+    ]
+    original = judge.assess
+    seen = []
+
+    def judge_merge(**kwargs):
+        seen.append(kwargs["claim"])
+        if kwargs["claim"] == "unsupported merged claim":
+            return SupportDecision(supported=False, classification="direct")
+        return original(**kwargs)
+
+    judge.assess = judge_merge
+    result = evidence.verify(scope, candidate.id, client=client)
+    assert "unsupported merged claim" in seen
+    assert result.verification == "unsupported"
+    assert result.consolidated_from == [entity.id]
+    assert not client.backend.search_entities(scope.namespace_id)
+    assert evidence.inspect(scope, entity.id, client=client).verification == "withdrawn"
+
+
+def test_combined_verdict_survives_outage_and_unchanged_provider_failure(evidence_runtime):
+    from altk_evolve.learning.evidence import SourceSnapshot
+    from altk_evolve.learning.verification import SupportDecision
+
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    evidence.verify(scope, entity.id, client=client)
+    other = type(source)()
+    other.current = source.current.model_copy(update={"source_id": "other"}, deep=True)
+    evidence.registry.register("other", other)
+    evidence.add_support(scope, entity.id, evidence._supports(entity)[0].reference.model_copy(update={"source_id": "other"}), client=client)
+    original = judge.assess
+    judge.assess = lambda **kwargs: (_ for _ in ()).throw(RuntimeError("provider down"))
+    assert evidence.verify(scope, entity.id, client=client).verification == "verified"
+    judge.assess = original
+    source.current.events[0].message["content"] = "Contradiction"
+    judge.assess = lambda **kwargs: SupportDecision(supported=False, classification="direct")
+    assert evidence.verify(scope, entity.id, client=client).verification == "unsupported"
+    source.current = SourceSnapshot(status="unavailable", source_id="source", conversation_id="conversation", revision="1")
+    assert evidence.verify(scope, entity.id, client=client).verification == "unsupported"
+    assert not client.backend.search_entities(scope.namespace_id)
+
+
+def test_namespace_guard_rejects_concurrent_empty_peer_publication(evidence_runtime, monkeypatch):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    request = submission("second-concurrent")
+    request["trajectory"]["batch"]["batch_id"] = "second-batch"
+    request["evidence"]["content_digest"] = source.current.content_digest
+    service.submit(scope, request, client=client)
+    service.run_once("worker", client=client)
+    second = next(record for record in client.backend.scan_entities(scope.namespace_id) if record.id != entity.id)
+    original = client.backend.commit_prepared
+    first = True
+
+    def interleave(*args, **kwargs):
+        nonlocal first
+        if first:
+            first = False
+            evidence.verify(scope, second.id, client=client)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(client.backend, "commit_prepared", interleave)
+    with pytest.raises(LearningConflict, match="peers changed"):
+        evidence.verify(scope, entity.id, client=client)
+    assert [record.id for record in client.backend.search_entities(scope.namespace_id)] == [second.id]
+
+
+def test_unrelated_peer_population_does_not_disable_publication(evidence_runtime):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    peers = [
+        Entity(
+            type="fact",
+            content=f"unrelated record {index}",
+            metadata={**entity.metadata, "learning": {**entity.metadata["learning"], "verification": "verified"}},
+        )
+        for index in range(101)
+    ]
+    client.backend.update_entities(scope.namespace_id, peers, enable_conflict_resolution=False)
+    seen = []
+    original = evidence.reconciler
+
+    def reconcile(old, new):
+        seen.append(len(old))
+        return original(old, new)
+
+    evidence.reconciler = reconcile
+    assert evidence.verify(scope, entity.id, client=client).verification == "verified"
+    assert seen == [32]
+
+
+def test_confirmed_range_correction_fences_alternate_support_until_combined_review(evidence_runtime):
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    evidence.verify(scope, entity.id, client=client)
+    other = type(source)()
+    other.current = source.current.model_copy(update={"source_id": "other"}, deep=True)
+    evidence.registry.register("other", other)
+    evidence.add_support(scope, entity.id, evidence._supports(entity)[0].reference.model_copy(update={"source_id": "other"}), client=client)
+    digest = source.current.content_digest
+    seen = []
+
+    def correction(conn):
+        assert client.backend.in_transaction
+        seen.append(True)
+
+    result = evidence.confirm_correction(
+        scope, "source", "conversation", "source:record", invalidated_digests=[digest], client=client, on_change=correction
+    )
+    assert seen and result["affected_memories"] == 1
+    current = evidence.inspect(scope, entity.id, client=client)
+    assert current.verification == "corrected" and any(s.state == "verified" for s in current.supports)
+    assert not client.backend.search_entities(scope.namespace_id)
+    with store.transaction() as conn:
+        assert conn.execute("SELECT payload FROM evolve_learning_jobs").fetchone()["payload"] is None
+
+
+def test_assessment_upgrade_revalidates_but_source_outage_preserves_last_verified(evidence_runtime):
+    from altk_evolve.learning.evidence import SourceSnapshot
+    from altk_evolve.learning.verification import SupportDecision
+
+    service, store, scope, client, evidence, source, judge, entity = evidence_runtime
+    judge.version = "policy-v1"
+    initial = evidence.verify(scope, entity.id, client=client)
+    assert initial.verification == "verified"
+    assert initial.supports[0].assessment_version == "policy-v1"
+    available = source.current
+    judge.version = "policy-v2"
+    judge.decision = SupportDecision(supported=False)
+    source.current = SourceSnapshot(status="unavailable", source_id="source", conversation_id="conversation", revision="1")
+    outage = evidence.verify(scope, entity.id, client=client)
+    assert outage.verification == "verified"
+    assert outage.supports == initial.supports
+    assert client.backend.search_entities(scope.namespace_id)
+    source.current = available
+    corrected = evidence.verify(scope, entity.id, client=client)
+    assert corrected.verification == "unsupported"
+    assert corrected.supports[0].assessment_version == "policy-v2"
+    assert not client.backend.search_entities(scope.namespace_id)
+    calls = judge.calls
+    assert evidence.verify(scope, entity.id, client=client).verification == "unsupported"
+    assert judge.calls == calls

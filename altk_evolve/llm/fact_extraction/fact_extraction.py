@@ -55,17 +55,19 @@ def _build_prompt(messages: list[dict], use_categorization: bool) -> str:
 
 
 @traced("evolve.facts.extract")
-def extract_facts_from_messages(messages: list[dict], use_categorization: bool | None = None) -> list[str] | list[ExtractedFact]:
+def extract_facts_from_messages(
+    messages: list[dict], use_categorization: bool | None = None, *, model: str | None = None, custom_llm_provider: str | None = None
+) -> list[str] | list[ExtractedFact]:
     """Extract user facts from chat messages."""
     if use_categorization is None:
         use_categorization = True
+    selected_provider = llm_settings.custom_llm_provider if model is None else custom_llm_provider
+    selected_model = model or llm_settings.fact_extraction_model
 
     # Apply hooks only to the user text. Render instructions and examples afterward
     # so hooks cannot change the fact-extraction template.
     user_text = "\n".join(str(message.get("content", "")) for message in messages if str(message.get("role", "")).lower() == "user")
-    user_messages = dispatch_llm_pre_call(
-        [{"role": "user", "content": user_text}], purpose="fact_extraction", model=llm_settings.fact_extraction_model
-    )
+    user_messages = dispatch_llm_pre_call([{"role": "user", "content": user_text}], purpose="fact_extraction", model=selected_model)
     if (
         not isinstance(user_messages, list)
         or len(user_messages) != 1
@@ -80,9 +82,9 @@ def extract_facts_from_messages(messages: list[dict], use_categorization: bool |
     for _ in range(3):
         try:
             response = completion(
-                model=llm_settings.fact_extraction_model,
+                model=selected_model,
                 messages=llm_messages,
-                custom_llm_provider=llm_settings.custom_llm_provider,
+                custom_llm_provider=selected_provider,
             )
             content = response.choices[0].message.content or ""  # type: ignore[union-attr]
             cleaned = clean_llm_response(content)

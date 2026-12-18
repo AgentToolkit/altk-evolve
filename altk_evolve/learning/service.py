@@ -61,6 +61,7 @@ class LearningService:
         client_factory: Callable[[LearningScope], Any] | None = None,
         *,
         allowed_profiles: Collection[str],
+        profile_authorizer: Callable[[LearningScope, str], bool] | None = None,
         input_ttl_seconds=86400,
         max_attempts=3,
         lease_seconds=60,
@@ -75,6 +76,7 @@ class LearningService:
             raise LearningValidationError("Invalid learning execution bounds")
         self.store, self.client_factory = store, client_factory
         self.allowed_profiles = frozenset(allowed_profiles)
+        self.profile_authorizer = profile_authorizer
         self.input_ttl_seconds, self.max_attempts = input_ttl_seconds, max_attempts
         self.lease_seconds, self.max_input_bytes = lease_seconds, max_input_bytes
 
@@ -92,8 +94,14 @@ class LearningService:
             client.backend.close()
 
     def submit(self, scope: LearningScope, submission: LearningSubmission | dict, *, client=None):
+        return self._submit(scope, submission, client=client)
+
+    def _profile_allowed(self, scope, profile_id):
+        return profile_id in self.allowed_profiles or bool(self.profile_authorizer and self.profile_authorizer(scope, profile_id))
+
+    def _submit(self, scope, submission, *, client=None, on_accept=None):
         submission = LearningSubmission.model_validate(submission).model_copy(deep=True)
-        if submission.processing_profile.id not in self.allowed_profiles:
+        if not self._profile_allowed(scope, submission.processing_profile.id):
             raise LearningForbidden("Processing profile is not allowed")
         assert submission.trajectory.batch is not None
         submission.trajectory.batch = submission.trajectory.batch.model_copy(update={"scope": scope.key})
@@ -128,6 +136,7 @@ class LearningService:
                 plan.revision,
                 ttl_seconds=self.input_ttl_seconds,
                 max_attempts=self.max_attempts,
+                on_accept=on_accept,
             )
 
     def get(self, scope, job_id):
@@ -201,7 +210,7 @@ class LearningService:
         submission = LearningSubmission.model_validate(claim.payload)
         trajectory = submission.trajectory
         assert trajectory.batch is not None
-        if claim.profile_id not in self.allowed_profiles:
+        if not self._profile_allowed(claim.scope, claim.profile_id):
             raise LearningForbidden("Processing profile is no longer allowed")
         plan = client.processing.resolve(ProfileReference(id=claim.profile_id, revision=claim.profile_revision))
         if plan.manifest() != claim.manifest:
