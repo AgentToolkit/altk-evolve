@@ -344,6 +344,7 @@ source = { editable = "." }
 dependencies = [
     { name = "anyio" },
     { name = "croniter" },
+    { name = "httpx" },
     { name = "jinja2" },
     { name = "litellm" },
     { name = "numpy" },
@@ -491,6 +492,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.135.2" },
     { name = "fastembed", marker = "extra == 'fastembed'", specifier = ">=0.7,<1" },
     { name = "fastmcp", marker = "extra == 'server'", specifier = ">=4.1.2,<5" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "jinja2" },
     { name = "litellm", specifier = ">=1.84.0" },
     { name = "milvus-lite", marker = "platform_machine != 'aarch64' and extra == 'milvus'", specifier = ">=2.5.1" },
