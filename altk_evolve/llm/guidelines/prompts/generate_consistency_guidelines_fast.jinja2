@@ -19,10 +19,10 @@ First, go through the trajectory step by step and make two assessments — keep 
 1. **Weak steps**: decisions that look like a guess, an unsupported leap, an arbitrary choice among alternatives, or where the reasoning is thin or contradictory.
 2. **Key decision points**: steps where the agent made a correct, non-trivial choice that isn't forced by the context — decisions where a different agent run could plausibly have gone a different way, even if the reasoning in this run looks sound.
 
-Then generate guidelines that (a) guard against the weak steps and (b) reinforce the key decision points to ensure they are repeated consistently in future runs.
+Using those assessments, decide which guidelines are warranted. A guideline should either (a) guard against a weak step or (b) reinforce a key decision point so it is repeated consistently in future runs.
 
 # Instructions
-1. **Always generate at least one guideline.** Even when every step looks confident, identify the key decision points and write reinforcement guidelines for them — the goal is to lock in correct decisions so they don't flip in future runs, not just to fix mistakes.
+1. **Generate only what's needed.** Emit a guideline only if it guards against a weak step or reinforces a key decision point; emit none otherwise. Don't invent — anchor each guideline in evidence the trajectory actually shows.
 {%- for instr in extra_instructions %}
 {{ loop.index + 1 }}. {{ instr }}
 {%- endfor %}
@@ -48,5 +48,5 @@ Then generate guidelines that (a) guard against the weak steps and (b) reinforce
 }
 ```
 
-Generate guidelines now. Return ONLY the JSON, no other text.
+Return the JSON now — an empty guidelines list is valid. No other text.
 {% endif %}
