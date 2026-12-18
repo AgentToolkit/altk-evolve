@@ -165,3 +165,10 @@ def test_inventory_excludes_types_without_hiding_custom_types(app_client, path):
     assert "trajectory" not in data["facets"]["entity_types"]
     assert data["facets"]["entity_types"]["custom_lesson"] == 1
     assert data["next_cursor"] is not None
+
+
+def test_scored_facts_reject_invalid_query_and_unsupported_store(app_client):
+    http, _ = app_client
+    assert http.get("/api/memory/facts", params={"include_scores": True}).status_code == 422
+    assert http.get("/api/memory/facts", params={"query": "question", "include_scores": True}).status_code == 501
+    assert http.get("/api/memory/facts", params={"query": "question", "min_similarity": 1.1}).status_code == 422

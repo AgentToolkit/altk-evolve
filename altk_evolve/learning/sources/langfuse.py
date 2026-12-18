@@ -155,7 +155,7 @@ class LangfuseSource:
         params = dict(params)
         if path == "/api/public/v2/observations":
             params["fields"] = params.get("fields", "basic") + ",metadata"
-            params["expandMetadata"] = self.config.application_metadata_key
+            params["expandMetadata"] = self.config.application_metadata_key + ",conversation_url"
         try:
             with self.http.stream(
                 "GET",
@@ -221,6 +221,23 @@ class LangfuseSource:
         if len({canonical({key: r.get(key) for key in keys}) for r in latest}) != 1:
             raise SourceUnavailable("ambiguous_source_revision")
         return latest[0]
+
+    def conversation_url(self, observation):
+        """Agent-supplied navigation metadata on the scoped root observation."""
+        from altk_evolve.learning.models import validate_conversation_url
+
+        metadata = observation.get("metadata") or {}
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except ValueError:
+                return None
+        value = metadata.get("conversation_url") if isinstance(metadata, dict) else None
+        if value is None:
+            return None
+        if not isinstance(value, str) or len(value) > 2048:
+            raise ValueError("Invalid conversation URL metadata")
+        return validate_conversation_url(value)
 
     def outcome(self, observation):
         """Only a configured Boolean trace score is authoritative; absence is unknown."""

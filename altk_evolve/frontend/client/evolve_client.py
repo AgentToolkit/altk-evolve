@@ -253,6 +253,10 @@ class EvolveClient:
         """Search for entities in a namespace."""
         return self.backend.search_entities(namespace_id, query, filters, limit)
 
+    def search_entities_scored(self, namespace_id, query, filters=None, limit=10, min_similarity=None):
+        """Return cosine-scored matches, optionally filtered by a minimum score."""
+        return self.backend.search_entities_scored(namespace_id, query, filters, limit, min_similarity)
+
     def get_all_entities(self, namespace_id: str, filters: dict | None = None, limit: int = 100) -> list[RecordedEntity]:
         """Get all entities from a namespace."""
         return self.search_entities(namespace_id, query=None, filters=filters, limit=limit)

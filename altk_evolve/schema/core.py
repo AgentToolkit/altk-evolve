@@ -46,3 +46,10 @@ def content_revision(entity: Entity) -> str:
         {"type": entity.type, "content": entity.content}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     )
     return "sha256:" + hashlib.sha256(value.encode()).hexdigest()
+
+
+class ScoredEntity(BaseModel):
+    """Query-dependent cosine similarity; not a probability or stored metadata."""
+
+    entity: RecordedEntity
+    similarity: float = Field(ge=-1, le=1, allow_inf_nan=False)

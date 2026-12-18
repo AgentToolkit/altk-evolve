@@ -110,6 +110,7 @@ class SourceIngestor:
                     source_revision=revision,
                     content_digest=revision,
                     source_ref=observation["id"],
+                    conversation_url=self.source.conversation_url(observation),
                 ),
                 trajectory=Trajectory(
                     outcome=outcome,
