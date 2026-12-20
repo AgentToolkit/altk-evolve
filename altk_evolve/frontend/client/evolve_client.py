@@ -15,6 +15,7 @@ from altk_evolve.schema.exceptions import NamespaceAlreadyExistsException, Names
 from altk_evolve.schema.guidelines import ConsolidationResult, Guideline
 
 if TYPE_CHECKING:
+    from altk_evolve.db.namespace_store import NamespaceStore
     from altk_evolve.config.llm import LLMSettings
     from altk_evolve.processing import ProcessingPlan, ProcessingResult, ProcessingManager, ProfileReference, Trajectory
     from altk_evolve.retention.service import RetentionService
@@ -102,6 +103,7 @@ class EvolveClient:
         self,
         config: EvolveConfig | None = None,
         *,
+        namespace_store: NamespaceStore | None = None,
         processing: ProcessingManager | None = None,
         processing_selector: Callable[[Any], ProcessingPlan | ProfileReference | str | None] | None = None,
     ):
@@ -110,12 +112,16 @@ class EvolveClient:
         self._processing_selector = processing_selector
         self._processing_lock = Lock()
         self.config = config or EvolveConfig()
+        if namespace_store is not None and self.config.backend == "filesystem":
+            raise ValueError("Filesystem namespaces are stored atomically in their JSON files; external namespace metadata is unsupported")
         self.backend: BaseEntityBackend
 
         if self.config.backend == "milvus":
             from altk_evolve.backend.milvus import MilvusEntityBackend
 
-            self.backend = MilvusEntityBackend(self.config.settings)
+            self.backend = MilvusEntityBackend(
+                self.config.settings, **({"namespace_store": namespace_store} if namespace_store is not None else {})
+            )
         elif self.config.backend == "filesystem":
             from altk_evolve.backend.filesystem import FilesystemEntityBackend, FilesystemSettings
 
@@ -132,7 +138,9 @@ class EvolveClient:
                 raise TypeError(
                     f"Type of `config` should be `{PostgresDBSettings.__name__}` or `None`, got `{type(self.config.settings).__name__}`"
                 )
-            self.backend = PostgresEntityBackend(self.config.settings)
+            self.backend = PostgresEntityBackend(
+                self.config.settings, **({"namespace_store": namespace_store} if namespace_store is not None else {})
+            )
         else:
             raise NotImplementedError(f"Entity backend not implemented: {self.config.backend}")
 

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 from altk_evolve.backend.base import BaseEntityBackend, BaseSettings
 from altk_evolve.config.milvus import MilvusDBSettings, milvus_client_settings
-from altk_evolve.db.sqlite_manager import SQLiteManager
+from altk_evolve.db.namespace_store import NamespaceStore, SQLiteNamespaceStore, NamespaceMetadataMigrationRequired
 from altk_evolve.schema.core import Namespace, RecordedEntity
 from altk_evolve.schema.exceptions import EvolveException, NamespaceNotFoundException
 from altk_evolve.utils.utils import deserialize_content
@@ -31,11 +31,13 @@ class MilvusEntityBackend(BaseEntityBackend):
 
         return SQLiteProfileRepository(self.sqlite_uri)
 
-    def __init__(self, config: BaseSettings | None = None):
+    def __init__(self, config: BaseSettings | None = None, *, namespace_store: NamespaceStore | None = None):
         super().__init__(config)
         resolved_config = config if isinstance(config, MilvusDBSettings) else milvus_client_settings
         self.config = resolved_config
         self.sqlite_uri = os.getenv("EVOLVE_SQLITE_PATH") or self.config.sqlite_uri
+        self._explicit_namespace_store = namespace_store is not None
+        self.namespace_store = namespace_store if namespace_store is not None else SQLiteNamespaceStore(self.sqlite_uri)
         self.milvus = MilvusClient(
             uri=self.config.uri,
             user=self.config.user,
@@ -222,7 +224,12 @@ class MilvusEntityBackend(BaseEntityBackend):
         return {"metric_type": self.metric_type}
 
     def _validate_namespace(self, namespace_id: str):
-        if not self.milvus.has_collection(namespace_id):
+        exists = self.milvus.has_collection(namespace_id)
+        if exists and self._explicit_namespace_store and self.namespace_store.get_namespace(namespace_id) is None:
+            raise NamespaceMetadataMigrationRequired(
+                "Existing collection has no record in the selected metadata store; explicit import is required"
+            )
+        if not exists:
             raise NamespaceNotFoundException(f"Namespace `{namespace_id}` not found")
 
     def _ensure_embedding_index(self, namespace_id: str) -> bool:
@@ -283,41 +290,37 @@ class MilvusEntityBackend(BaseEntityBackend):
             self.milvus.create_collection(collection_name=namespace_id, dimension=384, auto_id=False, schema=entity_schema)
         self._ensure_embedding_index(namespace_id)
 
-        with SQLiteManager(self.sqlite_uri) as db_manager:
-            return db_manager.create_namespace(namespace_id)
+        return self.namespace_store.create_namespace(namespace_id)
 
     def get_namespace_details(self, namespace_id: str) -> Namespace:
         self._validate_namespace(namespace_id)
 
-        with SQLiteManager(self.sqlite_uri) as db_manager:
-            namespace = db_manager.get_namespace(namespace_id)
-            if namespace is None:
-                raise NamespaceNotFoundException(f"Namespace {namespace_id} not found")
-            try:
-                namespace.num_entities = self.milvus.get_collection_stats(namespace_id)["row_count"]
-            except Exception as e:
-                logger.exception(f"Failed to get collection stats for namespace {namespace_id}: {e}")
-                namespace.num_entities = 0
-            return namespace
+        namespace = self.namespace_store.get_namespace(namespace_id)
+        if namespace is None:
+            raise NamespaceNotFoundException(f"Namespace {namespace_id} not found")
+        try:
+            namespace.num_entities = self.milvus.get_collection_stats(namespace_id)["row_count"]
+        except Exception as e:
+            logger.exception(f"Failed to get collection stats for namespace {namespace_id}: {e}")
+            namespace.num_entities = 0
+        return namespace
 
     def search_namespaces(self, limit: int = 10) -> list[Namespace]:
-        with SQLiteManager(self.sqlite_uri) as db_manager:
-            namespaces = []
-            for namespace in db_manager.search_namespaces(limit):
-                try:
-                    namespace.num_entities = self.milvus.get_collection_stats(namespace.id)["row_count"]
-                except Exception as e:
-                    logger.exception(f"Failed to get collection stats for namespace {namespace.id}: {e}")
-                    namespace.num_entities = 0
-                namespaces.append(namespace)
-            return namespaces
+        namespaces = []
+        for namespace in self.namespace_store.search_namespaces(limit):
+            try:
+                namespace.num_entities = self.milvus.get_collection_stats(namespace.id)["row_count"]
+            except Exception as e:
+                logger.exception(f"Failed to get collection stats for namespace {namespace.id}: {e}")
+                namespace.num_entities = 0
+            namespaces.append(namespace)
+        return namespaces
 
     def _delete_namespace_impl(self, namespace_id: str):
         self.milvus.drop_collection(collection_name=namespace_id)
         self._loaded.discard(namespace_id)
 
-        with SQLiteManager(self.sqlite_uri) as db_manager:
-            db_manager.delete_namespace(namespace_id)
+        self.namespace_store.delete_namespace(namespace_id)
 
     # ── update_entities hooks ────────────────────────────────────────
 

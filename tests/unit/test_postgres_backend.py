@@ -27,6 +27,7 @@ def postgres_backend() -> PostgresEntityBackend:
         mock_conn.closed = False
         mock_psycopg.connect.return_value = mock_conn
         mock_transformer.return_value.get_sentence_embedding_dimension.return_value = 384
+        mock_transformer.return_value.encode = Mock()
         backend = PostgresEntityBackend()
         mock_conn.__enter__.return_value = mock_conn
         return backend
@@ -396,7 +397,7 @@ def test_create_namespace(postgres_backend: PostgresEntityBackend, db_manager, m
 
     with (
         patch.object(postgres_backend.conn, "cursor", return_value=mock_cursor_context),
-        patch("altk_evolve.backend.postgres.SQLiteManager", return_value=db_manager),
+        patch("altk_evolve.db.namespace_store.SQLiteManager", return_value=db_manager),
         patch("altk_evolve.backend.postgres.sql.Literal", side_effect=lambda value: original_literal(value)) as mock_literal,
     ):
         result = postgres_backend.create_namespace(namespace_id=namespace_id)
@@ -434,7 +435,7 @@ def test_get_namespace_details(postgres_backend: PostgresEntityBackend, db_manag
     # Test existing namespace
     with (
         patch.object(postgres_backend.conn, "cursor", return_value=mock_cursor_context),
-        patch("altk_evolve.backend.postgres.SQLiteManager", return_value=db_manager),
+        patch("altk_evolve.db.namespace_store.SQLiteManager", return_value=db_manager),
     ):
         result = postgres_backend.get_namespace_details(namespace_id="test_namespace")
 
@@ -462,7 +463,7 @@ def test_search_namespaces(postgres_backend: PostgresEntityBackend, db_manager, 
 
     with (
         patch.object(postgres_backend.conn, "cursor", return_value=mock_cursor_context),
-        patch("altk_evolve.backend.postgres.SQLiteManager", return_value=db_manager),
+        patch("altk_evolve.db.namespace_store.SQLiteManager", return_value=db_manager),
     ):
         result = postgres_backend.search_namespaces(limit=10)
 
@@ -486,7 +487,7 @@ def test_delete_namespace(postgres_backend: PostgresEntityBackend, db_manager, m
 
     with (
         patch.object(postgres_backend.conn, "cursor", return_value=mock_cursor_context),
-        patch("altk_evolve.backend.postgres.SQLiteManager", return_value=db_manager),
+        patch("altk_evolve.db.namespace_store.SQLiteManager", return_value=db_manager),
     ):
         postgres_backend.delete_namespace(namespace_id=namespace_id)
 

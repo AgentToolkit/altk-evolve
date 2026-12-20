@@ -13,7 +13,7 @@ from altk_evolve.schema.conflict_resolution import EntityUpdate
 from altk_evolve.schema.exceptions import NamespaceNotFoundException, EvolveException
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def milvus_backend(tmp_path_factory) -> MilvusEntityBackend:
     """Create a MilvusEntityBackend instance for testing."""
     with patch("altk_evolve.backend.milvus.MilvusClient"), patch("altk_evolve.backend.milvus.get_embedding_model"):
@@ -84,14 +84,14 @@ def test_create_namespace(milvus_backend: MilvusEntityBackend, db_manager, monke
     monkeypatch.setattr(milvus_backend.milvus, "has_collection", never_has_collection)
     monkeypatch.setattr(milvus_backend.milvus, "create_collection", noop_create_collection)
 
-    with patch("altk_evolve.backend.milvus.SQLiteManager", return_value=db_manager):
+    with patch("altk_evolve.db.namespace_store.SQLiteManager", return_value=db_manager):
         result = milvus_backend.create_namespace(namespace_id=namespace_id)
 
     assert result.id == namespace_id
     assert isinstance(result.created_at, datetime.datetime)
 
     # create a namespace with auto-generated id
-    with patch("altk_evolve.backend.milvus.SQLiteManager", return_value=db_manager):
+    with patch("altk_evolve.db.namespace_store.SQLiteManager", return_value=db_manager):
         result = milvus_backend.create_namespace()
 
     assert result.id.startswith("ns_")
@@ -112,7 +112,7 @@ def test_get_namespace_details(milvus_backend: MilvusEntityBackend, db_manager, 
     db_manager.get_namespace = arbitrary_namespace
 
     # Test existing namespace
-    with patch("altk_evolve.backend.milvus.SQLiteManager", return_value=db_manager):
+    with patch("altk_evolve.db.namespace_store.SQLiteManager", return_value=db_manager):
         result = milvus_backend.get_namespace_details(namespace_id="test_namespace")
 
     assert result.id == "test_namespace"
@@ -131,7 +131,7 @@ def test_search_namespaces(milvus_backend: MilvusEntityBackend, db_manager, monk
 
     monkeypatch.setattr(milvus_backend.milvus, "get_collection_stats", arbitrary_collection_stats)
 
-    with patch("altk_evolve.backend.milvus.SQLiteManager", return_value=db_manager):
+    with patch("altk_evolve.db.namespace_store.SQLiteManager", return_value=db_manager):
         result = milvus_backend.search_namespaces(limit=10)
 
     assert len(result) == 2
@@ -149,7 +149,7 @@ def test_delete_namespace(milvus_backend: MilvusEntityBackend, db_manager, monke
     db_manager.delete_namespace = Mock()
     monkeypatch.setattr(milvus_backend.milvus, "drop_collection", drop_collection)
 
-    with patch("altk_evolve.backend.milvus.SQLiteManager", return_value=db_manager):
+    with patch("altk_evolve.db.namespace_store.SQLiteManager", return_value=db_manager):
         milvus_backend.delete_namespace(namespace_id=namespace_id)
 
     drop_collection.assert_called_once_with(collection_name=namespace_id)
@@ -681,7 +681,7 @@ def test_deleting_a_namespace_forgets_its_load_state(milvus_backend: MilvusEntit
     collection.install(milvus_backend, monkeypatch)
     milvus_backend.search_entities("test_namespace", query=None)
     monkeypatch.setattr(milvus_backend.milvus, "drop_collection", Mock())
-    monkeypatch.setattr("altk_evolve.backend.milvus.SQLiteManager", Mock(return_value=db_manager))
+    monkeypatch.setattr("altk_evolve.db.namespace_store.SQLiteManager", Mock(return_value=db_manager))
 
     milvus_backend._delete_namespace_impl("test_namespace")
 
