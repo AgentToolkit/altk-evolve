@@ -1027,19 +1027,20 @@ class TestOutcomePrompt:
         assert "**Task Status:** FAILED, as judged by an external evaluation" in prompt
         assert "- refund matches duplicate amount\n" in prompt
         assert "**Evaluation detail:**\nExpected 19.99\n" in prompt
-        assert "Return corrective guidelines that would have prevented this failure, grounded in" in prompt
-        assert "Make each guideline specific rather than generic" in prompt
+        assert "Return at most 3 corrective guidelines that would have prevented this failure, grounded in" in prompt
+        assert "An empty list is better than generic advice." in prompt
         assert "leave out task IDs" in prompt
         assert "There is no evaluation" not in prompt
         assert "Consider positive patterns" not in prompt
         assert "did not contribute to the failure" not in prompt
 
-    def test_success_asks_for_the_strategies_that_worked(self):
+    def test_success_asks_only_for_non_obvious_patterns(self):
         generate_guidelines(self.MESSAGES, outcome=TrajectoryOutcome(success=True))
 
         prompt = self._prompt(self.mock_completion)
         assert "**Task Status:** SUCCEEDED" in prompt
-        assert "Return guidelines capturing the strategies and steps that made it succeed" in prompt
+        assert "Return at most 2 guidelines, and only for non-obvious patterns" in prompt
+        assert "If the agent succeeded without struggle, return an empty list." in prompt
         assert "Failed checks" not in prompt
         assert "Evaluation detail" not in prompt
         assert "corrective" not in prompt
@@ -1066,7 +1067,7 @@ class TestOutcomePrompt:
         generate_guidelines(self.MESSAGES, outcome=TrajectoryOutcome(success=False))
 
         prompt = self._prompt(self.mock_completion)
-        assert "Return corrective guidelines that would have prevented this failure.\n" in prompt
+        assert "Return at most 3 corrective guidelines that would have prevented this failure.\n" in prompt
         assert "grounded in" not in prompt
 
     def test_outcome_inputs_are_bounded(self):
@@ -1089,12 +1090,20 @@ class TestOutcomePrompt:
         assert "y" * 501 not in prompt
         assert "- short check\n" in prompt
 
-    @pytest.mark.parametrize("success", [False, True])
-    def test_outcome_guidelines_are_not_capped(self, success):
+    @pytest.mark.parametrize(("success", "cap"), [(False, 3), (True, 2)])
+    def test_outcome_guidelines_are_capped(self, success, cap):
         payload = {"guidelines": [{**_GUIDELINE, "content": f"guideline {i}"} for i in range(5)]}
         self.mock_completion.return_value = _mock_completion_response(payload)
 
         results = generate_guidelines(self.MESSAGES, outcome=TrajectoryOutcome(success=success))
+
+        assert [g.content for g in results[0].guidelines] == [f"guideline {i}" for i in range(cap)]
+
+    def test_guidelines_without_outcome_are_not_capped(self):
+        payload = {"guidelines": [{**_GUIDELINE, "content": f"guideline {i}"} for i in range(5)]}
+        self.mock_completion.return_value = _mock_completion_response(payload)
+
+        results = generate_guidelines(self.MESSAGES)
 
         assert [g.content for g in results[0].guidelines] == [f"guideline {i}" for i in range(5)]
 
@@ -1106,10 +1115,13 @@ class TestOutcomePrompt:
         prompt = self._prompt(self.mock_completion)
         assert "\n\n# Quality threshold\n" in prompt
         assert "Self-reported success is not evidence of a successful operation." in prompt
-        threshold = 'Return {"guidelines": []} only if the trajectory contains nothing beyond the excluded items above'
-        unpreventable = ", or if no action by the agent could have prevented the failure."
+        assert "Do not invent a lesson to fill the output." in prompt
+        assert "An empty list is a valid and preferred result over low-value guidelines" in prompt
+        unpreventable = "If nothing meets this threshold, or if no action by the agent could have prevented the failure, return"
         # Only a failure may be one no action could have prevented.
-        assert threshold + ("." if success else unpreventable) in prompt
+        assert (unpreventable in prompt) is not success
+        if success:
+            assert 'If nothing meets this threshold, return {"guidelines": []}.' in prompt
 
     def test_success_with_nothing_new_returns_no_guidelines(self):
         self.mock_completion.return_value = _mock_completion_response({"guidelines": []})
@@ -1139,8 +1151,8 @@ class TestOutcomePrompt:
         assert all(allows_empty in p for p in prompts)
         # The quality threshold repeats the exception rather than contradicting it.
         assert all(
-            "excluded items above, or if this part of the trajectory did not contribute to the failure, "
-            "or if no action by the agent could have prevented the failure." in p
+            "If nothing meets this threshold, if this part of the trajectory did not contribute to the failure, "
+            "or if no action by the agent could have prevented the failure, return" in p
             for p in prompts
         )
 

@@ -32,7 +32,7 @@ DEFAULT_GUIDELINES_PROMPT = "default"
 
 SHIPPED_PROMPTS_DIR = Path(__file__).parents[1] / "llm" / "guidelines" / "prompts" / "generation"
 
-# The variables the standard generator renders a prompt with. The last five are set only when
+# The variables the standard generator renders a prompt with. The last six are set only when
 # the trajectory has an outcome; test for one with ``{% if outcome %}``.
 TEMPLATE_VARIABLES = frozenset(
     {
@@ -46,6 +46,7 @@ TEMPLATE_VARIABLES = frozenset(
         "failed_checks",
         "omitted_checks",
         "detail",
+        "max_guidelines",
         "segmented",
     }
 )
