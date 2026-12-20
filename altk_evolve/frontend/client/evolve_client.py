@@ -686,6 +686,7 @@ class EvolveClient:
         min_support: int | None = None,
         evidence_filter: str | None = None,
         limit: int = 10000,
+        threshold: float | None = None,
     ) -> "GuidelineSelection":
         """Select the always-on core plus the top-k task-relevant guidelines for a task.
 
@@ -702,6 +703,8 @@ class EvolveClient:
             min_support: Non-destructive support floor on the candidate pool. Defaults to config.
             evidence_filter: ``"all"`` / ``"success"`` / ``"failure"``. Defaults to config.
             limit: Max guideline entities to fetch.
+            threshold: Minimum relevance a non-core guideline needs to be retrieved.
+                Defaults to ``config.retrieval_threshold`` (``None``: no threshold).
 
         Returns:
             A ``GuidelineSelection`` (core + retrieved).
@@ -715,6 +718,7 @@ class EvolveClient:
         similarity_key = getattr(self.config, "retrieval_similarity_key", "source_task")
         near_core_thresh = getattr(self.config, "retrieval_near_core_thresh", 0.75)
         dedup_thresh = getattr(self.config, "retrieval_dedup_thresh", 0.90)
+        threshold = threshold if threshold is not None else getattr(self.config, "retrieval_threshold", None)
 
         entities = self.get_all_entities(namespace_id, filters={"type": "guideline"}, limit=limit)
         entities = _filter_by_evidence(entities, str(evidence_filter))
@@ -730,6 +734,7 @@ class EvolveClient:
             similarity_key=cast("SimilarityKey", similarity_key),
             near_core_thresh=float(near_core_thresh),
             dedup_thresh=float(dedup_thresh),
+            threshold=None if threshold is None else float(threshold),
         )
 
     # Convenience methods for common patterns
