@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any, ClassVar, Literal, Self, cast
@@ -45,6 +46,11 @@ class GuidelineConfig(GuidelineRuntime):
     trajectory_max_step_chars: int = Field(default_factory=lambda: _evolve_config().trajectory_max_step_chars, ge=1)
     trajectory_tail_steps: int = Field(default_factory=lambda: _evolve_config().trajectory_tail_steps, ge=0)
     guidelines_prompt: str = Field(default_factory=lambda: _evolve_config().guidelines_prompt)
+    # Consistency methods only: a renderer registered under this name (see
+    # altk_evolve.llm.guidelines.trajectory_renderers) replaces the default trajectory
+    # rendering in the generation prompt. Resolved when a trajectory is processed, so the
+    # renderer's package only has to be importable where processing runs.
+    trajectory_renderer: str | None = Field(default=None, min_length=1)
 
     # Keys added since GuidelineProcessor version "1" was first published, mapped to the
     # behaviour of a revision stored without them, so ProcessingManager.resolve() can still
@@ -62,6 +68,8 @@ class GuidelineConfig(GuidelineRuntime):
         # manifest would produce — else the identity check at the end of resolve() fails.
         "extra_instructions": [],
         "guidelines_prompt": "default",
+        # None keeps the default rendering a revision stored without it used.
+        "trajectory_renderer": None,
     }
 
     @model_validator(mode="after")
@@ -137,6 +145,44 @@ class GuidelineConfig(GuidelineRuntime):
         return self
 
 
+def _inference_ir(trajectory: Trajectory) -> dict | None:
+    """The consistency IR for a trajectory's captured calls, or None to derive one from messages.
+
+    Steps are deep-copied: analysis writes samples and scores into the IR in place, and the
+    trajectory must stay as the caller built it.
+    """
+    if not trajectory.inference_steps:
+        return None
+    # The task is the first user message that is not marked as context the agent was shown
+    # before its task (``evolve_context: true``, e.g. a few-shot example written as an
+    # earlier conversation); it becomes the guidelines' task description (the generation
+    # prompt's task, and what consolidation clusters and retrieval ranks on). A task message
+    # may carry ``evolve_task_description``: the task itself, without the boilerplate its
+    # content wraps it in (a fixed lead-in, the user's identity), which would otherwise make
+    # every task look alike.
+    task_message = next(
+        (m for m in trajectory.messages if m.get("role") == "user" and isinstance(m.get("content"), str) and not m.get("evolve_context")),
+        None,
+    )
+    task = None
+    if task_message is not None:
+        override = task_message.get("evolve_task_description")
+        task = override if isinstance(override, str) and override.strip() else task_message.get("content")
+    return {
+        "task": task or "Task instruction not provided",
+        "name": f"Trajectory {str(trajectory.trace_id or '')[:8]}",
+        "steps": deepcopy(trajectory.inference_steps),
+    }
+
+
+def _named_renderer(name: str | None, trajectory: dict, ir: dict | None) -> Callable[..., str | None] | None:
+    if name is None:
+        return None
+    from altk_evolve.llm.guidelines.trajectory_renderers import build_trajectory_renderer
+
+    return build_trajectory_renderer(name, trajectory, ir)
+
+
 class GuidelineProcessor:
     id: ClassVar[str] = "evolve.guidelines"
     api_version: ClassVar[int] = 1
@@ -169,15 +215,32 @@ class GuidelineProcessor:
                 )
             )
         if config.guidelines_mode in ("consistency", "all"):
+            renderer_name = config.trajectory_renderer
             if config.consistency_method == "fast":
-                steps.append(
-                    (
-                        "consistency-fast",
-                        lambda trajectory: generate_consistency_guidelines_fast(trajectory.model_dump(), options=options),
-                    )
-                )
+
+                def consistency_fast(trajectory: Trajectory) -> list[GuidelineGenerationResult]:
+                    data = trajectory.model_dump()
+                    extra: dict[str, Any] = {}
+                    if renderer_name is not None:
+                        extra["trajectory_renderer"] = _named_renderer(renderer_name, data, None)
+                    return generate_consistency_guidelines_fast(data, options=options, **extra)
+
+                steps.append(("consistency-fast", consistency_fast))
             else:
-                steps.append(("consistency", lambda trajectory: generate_consistency_guidelines(trajectory.model_dump(), options=options)))
+
+                def consistency_accurate(trajectory: Trajectory) -> list[GuidelineGenerationResult]:
+                    data = trajectory.model_dump()
+                    ir = _inference_ir(trajectory)
+                    # Only what is in use is passed, so the call is unchanged for trajectories
+                    # without captured calls under a profile without a renderer.
+                    extra: dict[str, Any] = {}
+                    if ir is not None:
+                        extra["trajectory_ir"] = ir
+                    if renderer_name is not None:
+                        extra["trajectory_renderer"] = _named_renderer(renderer_name, data, ir)
+                    return generate_consistency_guidelines(data, options=options, **extra)
+
+                steps.append(("consistency", consistency_accurate))
         return cls(tuple(steps))
 
     def process(self, trajectory: Trajectory, *, context: ProcessorContext) -> ProcessorResult:

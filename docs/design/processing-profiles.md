@@ -161,7 +161,7 @@ A processor that adds a config key without a version bump declares it in its con
 model's `config_additions`, mapped to the value earlier revisions ran with; resolving a revision
 stored without the key fills in that value (never the model's current, possibly
 environment-derived default), so pinned revisions replay as they ran. The built-in declares
-`trajectory_max_steps=50`, `trajectory_max_step_chars=2000`, `trajectory_tail_steps=0`, and `guidelines_prompt="default"`. A retained in-process plan keeps its processor class references.
+`trajectory_max_steps=50`, `trajectory_max_step_chars=2000`, `trajectory_tail_steps=0`, `guidelines_prompt="default"`, and `trajectory_renderer=None`. A retained in-process plan keeps its processor class references.
 Hot replacement of installed Python code is unsupported.
 
 ## Built-ins, discovered packages, and local plugins
@@ -489,6 +489,46 @@ prefix, including system instructions and tool exchanges. Only assistant turns i
 separately from those scored steps. All three guideline paths bound the history rendered
 for extraction to 20,000 characters (up to 50 recent messages, 2,000 characters each),
 and retain the original task separately. This limit never alters the replay prefix.
+
+### Captured inference steps and named renderers
+
+Deriving the replay prefixes from `messages` assumes every agent call saw exactly the
+conversation so far. Many agents do not: a call may get a per-call system prompt or a block
+added only at call time, bind tools, or produce output that never enters the conversation (a
+ReAct THINK step). For those, a trajectory may carry `inference_steps`: one consistency-analyzer
+IR step per agent LLM call, each with the call's exact captured input (`name`, `step_number`,
+`messages`, `llm_params`, and optionally `tools`, `raw_response`, `raw_response_type`, `sampling`;
+see `generate_consistency_guidelines(trajectory_ir=...)`). The accurate method then analyses
+these steps instead of deriving an IR; every other generator ignores them. Steps are copied
+before analysis, so the trajectory is left as the caller built it, and non-input message keys
+are dropped before any request.
+
+The IR's task, which becomes each guideline's task description (the generation prompt's task,
+and what consolidation clusters and retrieval rank on), is the first user message not marked
+`evolve_context: true`. That marker is for messages the agent was shown before its task, such
+as a few-shot example written as an earlier conversation. A task message may also carry
+`evolve_task_description`: the task alone, without boilerplate its content wraps it in (a fixed
+lead-in, the user's identity), which would otherwise make every task look alike.
+
+`trajectory_renderer` names a renderer that replaces the default trajectory rendering in the
+consistency generation prompt (both methods). A profile cannot hold a callable, so renderers
+are registered by name, in code with
+`altk_evolve.llm.guidelines.trajectory_renderers.register_trajectory_renderer` or from an
+installed package through the `altk_evolve.trajectory_renderers` entry-point group. A
+registered entry is a factory, `factory(trajectory, trajectory_ir) -> renderer`, called once
+per trajectory; for the accurate method the IR passed in is the one being analysed, so by the
+time the renderer runs its steps carry their consistency results. The name is resolved when a
+trajectory is processed, so the renderer only has to be importable where processing runs; an
+unknown name fails that trajectory with the available names.
+
+```json
+"config": {
+  "guidelines_mode": "consistency",
+  "consistency_method": "accurate",
+  "trajectory_renderer": "my-agent",
+  "analysis_config": {"max_samples": 5, "max_steps": 1000}
+}
+```
 
 Phoenix records observed ancestor LLM span IDs as batch aliases, so discovering an inner
 instrumentation span later does not repeat an already committed contribution with the

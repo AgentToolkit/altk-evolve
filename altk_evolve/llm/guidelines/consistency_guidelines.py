@@ -1,5 +1,6 @@
 from altk_evolve.llm.guidelines.context import render_rules, render_supporting_context
 import json
+import re
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -80,6 +81,15 @@ def _strip_orphaned_tool_messages(messages: list[dict]) -> list[dict]:
 # strict providers (e.g. Groq) reject `name` on tool-role messages.
 _CHAT_COMPLETIONS_MESSAGE_KEYS = frozenset({"role", "content", "name", "tool_calls", "tool_call_id", "function_call", "refusal", "audio"})
 _TOOL_ROLE_MESSAGE_KEYS = frozenset({"role", "content", "tool_call_id"})
+
+
+def _debug_id(trace_id: object) -> str:
+    """A trace id as a debug file-name part: the whole id, made filesystem-safe.
+
+    Not a prefix: trajectories whose ids share their first characters (AppWorld's task
+    variants 07b42fd_1 / _2 / _3) must not overwrite each other's debug artifacts.
+    """
+    return re.sub(r"[^A-Za-z0-9._-]", "_", str(trace_id))[:120] or "unknown"
 
 
 def _drop_non_input_message_keys(messages: list[dict]) -> list[dict]:
@@ -469,7 +479,7 @@ def _write_guidelines_debug(debug_dir: Path, trace_id: Any, results: list[Guidel
     _safe_write_debug so any write failure is logged and swallowed.
     """
     data = [{"task_description": r.task_description, "guidelines": [g.model_dump() for g in r.guidelines]} for r in results]
-    _safe_write_debug(debug_dir / f"guidelines_{str(trace_id)[:8]}{suffix}.json", data)
+    _safe_write_debug(debug_dir / f"guidelines_{_debug_id(trace_id)}{suffix}.json", data)
 
 
 def _generate_guideline_result(
@@ -542,7 +552,7 @@ def _generate_guideline_result(
     )
 
     if debug_dir:
-        _safe_write_text_debug(debug_dir / f"prompt_{str(trace_id)[:8]}{debug_suffix}.txt", prompt)
+        _safe_write_text_debug(debug_dir / f"prompt_{_debug_id(trace_id)}{debug_suffix}.txt", prompt)
 
     # Hoisted above the constrained/unconstrained branch so BOTH egress paths send
     # the same redacted messages and the hook fires exactly once per generation.
@@ -692,7 +702,7 @@ def generate_consistency_guidelines(
             logger.warning(f"Could not create debug dir {debug_dir}: {e} — debug artifacts will be skipped")
             debug_dir = None
         else:
-            _safe_write_debug(debug_dir / f"trajectory_{str(trace_id)[:8]}.json", trajectory)
+            _safe_write_debug(debug_dir / f"trajectory_{_debug_id(trace_id)}.json", trajectory)
 
     supported_params = get_supported_openai_params(
         model=options.guidelines_model,
@@ -779,11 +789,11 @@ def generate_consistency_guidelines(
     logger.info(f"Computing consistency score card for {trajectory_ir.get('name', '')}")
     score_card, trajectory_ir = analyze_consistency(trajectory=trajectory_ir, config=config)
     if debug_dir:
-        _safe_write_debug(debug_dir / f"trajectory_ir_{str(trace_id)[:8]}_cns.json", trajectory_ir)
+        _safe_write_debug(debug_dir / f"trajectory_ir_{_debug_id(trace_id)}_cns.json", trajectory_ir)
 
     consistency_data = parse_consistency_score_card(score_card)
     if debug_dir:
-        _safe_write_debug(debug_dir / f"consistency_score_card_{str(trace_id)[:8]}.json", score_card)
+        _safe_write_debug(debug_dir / f"consistency_score_card_{_debug_id(trace_id)}.json", score_card)
 
     # .get, not [], because a caller-supplied IR need not carry a task — the key is
     # transform_trajectory_to_IR's own output, not part of what a caller must provide.
@@ -893,7 +903,7 @@ def _generate_fast_guideline_result(
     )
 
     if debug_dir:
-        _safe_write_text_debug(debug_dir / f"prompt_{str(trace_id)[:8]}{debug_suffix}.txt", prompt)
+        _safe_write_text_debug(debug_dir / f"prompt_{_debug_id(trace_id)}{debug_suffix}.txt", prompt)
 
     llm_messages = dispatch_llm_pre_call(
         [{"role": "user", "content": prompt}], purpose="consistency_guidelines_fast", model=options.guidelines_model
@@ -989,7 +999,7 @@ def generate_consistency_guidelines_fast(
             logger.warning(f"Could not create debug dir {debug_dir}: {e} — debug artifacts will be skipped")
             debug_dir = None
         else:
-            _safe_write_debug(debug_dir / f"trajectory_{str(trace_id)[:8]}.json", trajectory)
+            _safe_write_debug(debug_dir / f"trajectory_{_debug_id(trace_id)}.json", trajectory)
 
     is_groq = options.custom_llm_provider == "groq" or options.guidelines_model.startswith("groq/")
     supported_params = get_supported_openai_params(
