@@ -20,7 +20,11 @@ agents:
       - name: function_name
         metric: jaccard 
       - name: function_arguments
-        metric: jaccard 
+        # Semantic, so a reworded free-text argument (a summary, a message) does not count as
+        # disagreement. The embedding model reads only the start of a long input (the default
+        # all-MiniLM-L6-v2 truncates at 256 tokens), so for tools whose arguments are long and
+        # differ only near the end, configure jaccard instead.
+        metric: sbert_small
   - name: AnyAgent_content
     response_type: text
     metric: sbert_small #jaccard
