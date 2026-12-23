@@ -153,21 +153,25 @@ def _inference_ir(trajectory: Trajectory) -> dict | None:
     """
     if not trajectory.inference_steps:
         return None
-    # The task is the first user message that is not marked as context the agent was shown
-    # before its task (``evolve_context: true``, e.g. a few-shot example written as an
+    # The task is the first user message, in the supporting history and then the new
+    # messages (the order the derived IR uses), that is not marked as context the agent was
+    # shown before its task (``evolve_context: true``, e.g. a few-shot example written as an
     # earlier conversation); it becomes the guidelines' task description (the generation
-    # prompt's task, and what consolidation clusters and retrieval ranks on). A task message
+    # prompt's task, and what consolidation clusters and retrieval rank on). A task message
     # may carry ``evolve_task_description``: the task itself, without the boilerplate its
     # content wraps it in (a fixed lead-in, the user's identity), which would otherwise make
-    # every task look alike.
-    task_message = next(
-        (m for m in trajectory.messages if m.get("role") == "user" and isinstance(m.get("content"), str) and not m.get("evolve_context")),
-        None,
-    )
+    # every task look alike. The override is read whatever form the content takes.
     task = None
-    if task_message is not None:
-        override = task_message.get("evolve_task_description")
-        task = override if isinstance(override, str) and override.strip() else task_message.get("content")
+    for message in [*trajectory.context_messages, *trajectory.messages]:
+        if message.get("role") != "user" or message.get("evolve_context"):
+            continue
+        override = message.get("evolve_task_description")
+        if isinstance(override, str) and override.strip():
+            task = override
+            break
+        if isinstance(message.get("content"), str):
+            task = message["content"]
+            break
     return {
         "task": task or "Task instruction not provided",
         "name": f"Trajectory {str(trajectory.trace_id or '')[:8]}",

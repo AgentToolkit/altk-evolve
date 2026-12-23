@@ -125,8 +125,12 @@ class Trajectory(BaseModel):
     # (name, step_number, messages, llm_params, optionally tools / raw_response / sampling;
     # see generate_consistency_guidelines(trajectory_ir=...)). For agents whose calls are
     # not reproducible from `messages` alone: per-call system prompts, bound tools, or calls
-    # whose output never enters the conversation (e.g. a ReAct THINK step). Only the
-    # accurate consistency method reads them; every other generator ignores them.
+    # whose output never enters the conversation (e.g. a ReAct THINK step). A step's
+    # step_number is the 1-based position of that call's response among the assistant
+    # messages in `messages`, so a call whose output the conversation does not show needs
+    # its own assistant message there (the producer inserts it), while assistant messages
+    # that are no call (a fixed greeting) simply have no step. Only the accurate consistency
+    # method reads them; every other generator ignores them.
     inference_steps: list[dict[str, Any]] | None = None
     trace_id: str | None = None
     model: str | None = None

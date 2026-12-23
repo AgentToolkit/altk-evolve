@@ -498,7 +498,12 @@ added only at call time, bind tools, or produce output that never enters the con
 ReAct THINK step). For those, a trajectory may carry `inference_steps`: one consistency-analyzer
 IR step per agent LLM call, each with the call's exact captured input (`name`, `step_number`,
 `messages`, `llm_params`, and optionally `tools`, `raw_response`, `raw_response_type`, `sampling`;
-see `generate_consistency_guidelines(trajectory_ir=...)`). The accurate method then analyses
+see `generate_consistency_guidelines(trajectory_ir=...)`). A step's `step_number` is the
+1-based position of that call's response among the assistant messages in `messages`: the
+default rendering, segmentation and the generator's validation all locate steps that way. A
+call whose output the conversation does not show (the THINK step) therefore needs its own
+assistant message, inserted by whoever builds the trajectory, and an assistant message that
+is no call (a fixed greeting) simply has no step. The accurate method then analyses
 these steps instead of deriving an IR; every other generator ignores them. Steps are copied
 before analysis, so the trajectory is left as the caller built it, and non-input message keys
 are dropped before any request.

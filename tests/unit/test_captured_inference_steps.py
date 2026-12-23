@@ -164,7 +164,64 @@ def test_debug_file_names_use_the_whole_trace_id():
     from altk_evolve.llm.guidelines.consistency_guidelines import _debug_id
 
     # Ids sharing their first characters (task variants) must not share debug files.
+    assert _debug_id("07b42fd_1") == "07b42fd_1"
     assert _debug_id("07b42fd_1") != _debug_id("07b42fd_2")
-    assert _debug_id("train/task 12") == "train_task_12"
-    assert _debug_id("") == "unknown"
+    # An id that has to change keeps a digest of the original, so sanitising cannot merge two.
+    assert _debug_id("run 1") != _debug_id("run_1")
+    assert _debug_id("run 1").startswith("run_1-")
+    assert _debug_id("x" * 500) != _debug_id("x" * 501)
     assert len(_debug_id("x" * 500)) == 120
+    assert _debug_id("") == "unknown"
+    # "." never appears, so a segment suffix (".seg1") cannot be mistaken for part of an id.
+    assert "." not in _debug_id("task.1")
+    assert _debug_id("07b42fd_1") + ".seg1" != _debug_id("07b42fd_1_seg1")
+
+
+def test_task_may_come_from_the_supporting_history(monkeypatch):
+    from altk_evolve.processing.builtin import _inference_ir
+
+    t = Trajectory(
+        context_messages=[{"role": "system", "content": "s"}, {"role": "user", "content": "the task"}],
+        messages=[{"role": "assistant", "content": "a"}],
+        trace_id="t",
+        inference_steps=STEPS[:1],
+    )
+    assert _inference_ir(t)["task"] == "the task"
+
+
+def test_task_override_is_read_whatever_the_content_form():
+    from altk_evolve.processing.builtin import _inference_ir
+
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "Lead-in. Solve it"}], "evolve_task_description": "Solve it"},
+        {"role": "assistant", "content": "a"},
+    ]
+    assert _inference_ir(Trajectory(messages=messages, trace_id="t", inference_steps=STEPS[:1]))["task"] == "Solve it"
+
+
+@pytest.mark.parametrize("with_renderer", [False, True])
+def test_default_rendering_window_does_not_gate_a_named_renderer(with_renderer):
+    from unittest.mock import MagicMock, patch
+
+    from altk_evolve.config.guideline_runtime import GuidelineRuntime
+    from altk_evolve.llm.guidelines.consistency_guidelines import MAX_RENDERED_STEPS, _generate_guideline_result
+
+    response = MagicMock()
+    response.choices = [MagicMock()]
+    response.choices[0].message.content = '{"guidelines": []}'
+    beyond = MAX_RENDERED_STEPS + 1
+    with patch("altk_evolve.llm.guidelines.consistency_guidelines.completion", return_value=response) as llm:
+        _generate_guideline_result(
+            options=GuidelineRuntime.from_settings(),
+            messages=[{"role": "assistant", "content": f"step {i}"} for i in range(beyond)],
+            consistency_data={"step_uncertainties": {beyond: 0.5}},
+            task_description="t",
+            step_range=None,
+            constrained_decoding_supported=False,
+            debug_suffix="",
+            config={"skip_on_no_uncertainty": True},
+            trajectory_renderer=(lambda *a, **k: "all steps") if with_renderer else None,
+        )
+    # The only uncertain step lies beyond the default rendering's window: the default
+    # rendering skips the trajectory, a renderer that may show the step does not.
+    assert llm.called is with_renderer
