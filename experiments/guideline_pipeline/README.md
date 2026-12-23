@@ -448,6 +448,9 @@ Options (`--adapter-option KEY=VALUE`):
 | `splits=train,dev` | Only tasks evaluated in a listed split (an `evaluations/<split>.json` name, such as `test_normal`). A task with no evaluation has no known split, so it is left out. A listed split that is not found ends the run with an error, and so does a value that lists none. |
 | `model=<name>` | The agent's model, recorded on the trajectory and in metadata. |
 | `appworld_root=<dir>` | An AppWorld root whose `data/tasks/<task_id>/specs.json` is the last instruction source. The run tree does not contain it. It must be an existing directory; an empty value is an error. Pass it to `export retrieval-index` and `lineage` as well, or tasks whose instruction came from it are not found in `--input`. |
+| `consistency=true` | Records for accurate consistency mining, built from the agent's captured LLM calls (`logs/lm_calls.jsonl`) instead of `environment_io.md`. See [AppWorld consistency mining](#appworld-consistency-mining). |
+| `resample_model=<name>` | **(`consistency=true` only)** The model each call is replayed with. Default: the captured call's model. |
+| `samples_from=<dir>` | **(`consistency=true` only)** Reuse the resamples of an earlier run: its debug directory (`EVOLVE_DEBUG_DIR`, holding `trajectory_ir.<task_id>_cns.json`) or a directory of per-task debug directories. A step whose recorded response matches a cached one takes its samples and is not resampled again; for prompt- or renderer-only changes, re-mining then costs only the generation calls. |
 
 Without `splits=`, every task under `tasks/` is mined except those evaluated in a
 `test*` split, because guidelines mined from a test split leak into any later
@@ -467,6 +470,42 @@ uv run evolve processing-profiles apply appworld-guidelines \
 uv run python -m experiments.guideline_pipeline mine --adapter appworld --input path/to/appworld_runs \
     --namespace appworld --processing-profile appworld-guidelines \
     --adapter-option model=gpt-4.1 --dry-run
+```
+
+### AppWorld consistency mining
+
+With `consistency=true` each task is read from `logs/lm_calls.jsonl`, which AppWorld's ReAct
+runner writes for every LLM call (the call's input messages and its output), so nothing extra
+has to be recorded. Each record's `inference_steps` are the agent's calls, replayed with
+exactly their captured input; every reply (a thought plus one code block) is an
+`AnyAgent_content` step. The agent's prompt is a setup message, a worked few-shot example of
+another task written as an earlier conversation, the key instructions and the task. The
+example's turns are kept in `messages` as context marked `evolve_context` (the agent saw them)
+but are not steps, so they are never resampled or scored. The task description is the
+instruction alone (`evolve_task_description`: the text after the task message's `Task:`),
+without the prompt's lead-in and the user's identity, which every task shares. A task whose
+calls do not accumulate (each input the previous one plus a reply and its observation) is
+skipped with a warning. See [appworld_consistency.py](adapters/appworld_consistency.py).
+
+The `appworld` renderer, which the profile names, shows the generator the setup, the
+few-shot example (labelled as another task's earlier conversation, not scored), the key
+instructions, the task, then each of the agent's calls as `Step k: AGENT RESPONSE` with its
+uncertainty marker, followed by its observation.
+
+[profiles/appworld_consistency.json](profiles/appworld_consistency.json) runs the accurate
+method with that renderer: 5 samples for every call (`max_steps` 1000), each reply parsed with
+`react_aw` (the first `apis.<app>.<api>(…)` call: its API name and its arguments, one token per
+top-level argument) and scored with `jaccard` on the API name (weight 0.6) and on the set of
+arguments (0.4), and HIGH markers from uncertainty 0.25. Model and provider are captured when
+the profile is published.
+
+```bash
+uv run evolve processing-profiles apply appworld-consistency \
+    --file experiments/guideline_pipeline/profiles/appworld_consistency.json --expected-revision 0
+
+uv run python -m experiments.guideline_pipeline mine --adapter appworld --input path/to/appworld_runs \
+    --namespace appworld_consistency --processing-profile appworld-consistency \
+    --adapter-option consistency=true --adapter-option splits=train --dry-run
 ```
 
 ## VAKRA

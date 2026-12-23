@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "processors": [
+    {
+      "id": "guidelines",
+      "plugin": "evolve.guidelines",
+      "config": {
+        "guidelines_mode": "consistency",
+        "consistency_method": "accurate",
+        "segmentation_enabled": false,
+        "trajectory_renderer": "appworld",
+        "analysis_config": {
+          "aggregation": "mean",
+          "max_samples": 5,
+          "max_steps": 1000,
+          "high_uncertainty_threshold": 0.25,
+          "skip_on_no_uncertainty": true,
+          "agents": [
+            {
+              "name": "AnyAgent_content",
+              "response_type": "react_aw",
+              "fields": [
+                {
+                  "name": "API_name",
+                  "metric": "jaccard",
+                  "weight": 0.6
+                },
+                {
+                  "name": "API_params",
+                  "metric": "jaccard",
+                  "weight": 0.4
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -3,7 +3,9 @@
 A run directory holds ``tasks/<task_id>/logs/environment_io.md`` (the agent's
 code and the environment's output, turn by turn) and ``evaluations/<split>.json``
 (``{"individual": {"<task_id>": {"success", "difficulty", "failures", ...}}}``). ``--input``
-is either a run directory or a parent of run directories.
+is either a run directory or a parent of run directories. With ``consistency=true`` each
+task is read from ``logs/lm_calls.jsonl`` instead, for accurate consistency mining (see
+:mod:`.appworld_consistency`).
 """
 
 from __future__ import annotations
@@ -20,7 +22,15 @@ from typing import Any
 
 from altk_evolve.processing import TrajectoryBatch, TrajectoryOutcome
 
-from experiments.guideline_pipeline.adapters.base import AdapterRecord, option_names
+from experiments.guideline_pipeline.adapters.appworld_consistency import (
+    KIND,
+    TASK_DESCRIPTION,
+    conversation,
+    inference_steps,
+    read_calls,
+)
+from experiments.guideline_pipeline.adapters.base import AdapterRecord, option_boolean, option_names
+from experiments.guideline_pipeline.adapters.cached_samples import attach_cached_samples, cached_ir_steps
 from experiments.guideline_pipeline.adapters.cuga import DETAIL_CHARS, FAIL_TRACE_CHARS, agent_steps, load_task_manifest, verdict
 
 logger = logging.getLogger(__name__)
@@ -61,6 +71,11 @@ class AppWorldAdapter:
     model (the agent's model, recorded on the trajectory) and appworld_root (an
     AppWorld checkout or data root whose ``data/tasks/<task_id>/specs.json`` is the
     last instruction source).
+
+    ``consistency=true`` builds records for accurate consistency mining from the agent's
+    captured LLM calls (``logs/lm_calls.jsonl``, see :mod:`.appworld_consistency`), with
+    resample_model (the model the calls are replayed with; default: the captured model)
+    and samples_from (a debug directory of an earlier run whose resamples are reused).
     """
 
     name: str = "appworld"
@@ -68,6 +83,9 @@ class AppWorldAdapter:
     splits: frozenset[str] = field(default_factory=frozenset)
     model: str | None = None
     appworld_root: Path | None = None
+    consistency: bool = False
+    resample_model: str | None = None
+    samples_from: Path | None = None
 
     def configure(self, options: Mapping[str, str]) -> AppWorldAdapter:
         changes: dict[str, Any] = {}
@@ -86,9 +104,24 @@ class AppWorldAdapter:
                 if not value.strip() or not root.is_dir():  # Path("") is the working directory
                     raise ValueError(f"appworld option appworld_root must be a directory, not {value!r}")
                 changes[key] = root
+            elif key == "consistency":
+                changes[key] = option_boolean(SOURCE, key, value)
+            elif key == "resample_model":
+                changes[key] = value.strip() or None
+            elif key == "samples_from":
+                directory = Path(value.strip()).expanduser()
+                if not value.strip() or not directory.is_dir():
+                    raise ValueError(f"appworld option samples_from must be a directory, not {value!r}")
+                changes[key] = directory
             else:
-                raise ValueError(f"Unknown appworld option {key!r} (expected task_ids, task_manifest, splits, model, appworld_root)")
-        return replace(self, **changes, task_ids=frozenset(task_ids))
+                raise ValueError(
+                    f"Unknown appworld option {key!r} (expected task_ids, task_manifest, splits, model, appworld_root, "
+                    "consistency, resample_model, samples_from)"
+                )
+        merged = replace(self, **changes, task_ids=frozenset(task_ids))
+        if not merged.consistency and (merged.resample_model or merged.samples_from):
+            raise ValueError("appworld options resample_model and samples_from need consistency=true")
+        return merged
 
     def records(self, path: Path) -> Iterator[AdapterRecord]:
         run_dirs = _run_dirs(path)
@@ -134,6 +167,8 @@ class AppWorldAdapter:
 
     def task_record(self, run: str, task_dir: Path, evaluation: tuple[str, dict] | None) -> AdapterRecord | None:
         """Read one task directory; None (with a warning) for a task that cannot be mined."""
+        if self.consistency:
+            return self.consistency_record(run, task_dir, evaluation)
         environment_io = task_dir / "logs" / "environment_io.md"
         if not environment_io.exists():
             logger.warning("skipped %s/%s: no logs/environment_io.md", run, task_dir.name)
@@ -192,6 +227,53 @@ class AppWorldAdapter:
         plain = {**content, "outcome": None if outcome is None else outcome.model_dump(mode="json")}
         digest = hashlib.sha256(json.dumps(plain, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
         batch = TrajectoryBatch(source=SOURCE, conversation_id=f"{run}/{task_id}", batch_id=task_id, revision=digest)
+        return AdapterRecord(**content, batch=batch)
+
+    def consistency_record(self, run: str, task_dir: Path, evaluation: tuple[str, dict] | None) -> AdapterRecord | None:
+        """A consistency=true record from the task's captured calls; None (with a warning) when it cannot be built."""
+        path = task_dir / "logs" / "lm_calls.jsonl"
+        if not path.exists():
+            logger.warning("skipped %s/%s: no logs/lm_calls.jsonl", run, task_dir.name)
+            return None
+        try:
+            calls = read_calls(path)
+            if not calls:
+                raise ValueError("no LLM call")
+            messages, n_demo = conversation(calls)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("skipped %s/%s: %s", run, task_dir.name, exc)
+            return None
+        steps = inference_steps(calls, n_demo, self.resample_model)
+        if not steps:
+            logger.warning("skipped %s/%s: no agent call with a response", run, task_dir.name)
+            return None
+        reused = None
+        if self.samples_from is not None and (cached := cached_ir_steps(self.samples_from, task_dir.name)) is not None:
+            reused = attach_cached_samples(steps, cached)
+        split, entry = evaluation if evaluation is not None else (None, {})
+        model = self.model or calls[0]["input"].get("model")
+        task_message = next(m for m in messages if m.get(KIND) == "task")
+        metadata = {
+            "run": run,
+            "split": split,
+            "difficulty": _integer(entry.get("difficulty")),
+            "model": model,
+            "lm_calls": len(calls),
+            "instruction": task_message[TASK_DESCRIPTION],
+            "reused_samples": reused,
+        }
+        outcome = _outcome(verdict(entry.get("success")), entry, f"{run}/{task_dir.name}")
+        content: dict[str, Any] = {
+            "messages": messages,
+            "inference_steps": steps,
+            "trace_id": task_dir.name,
+            "model": model,
+            "metadata": {key: value for key, value in metadata.items() if value is not None},
+            "outcome": outcome,
+        }
+        plain = {**content, "outcome": None if outcome is None else outcome.model_dump(mode="json")}
+        digest = hashlib.sha256(json.dumps(plain, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+        batch = TrajectoryBatch(source=SOURCE, conversation_id=f"{run}/{task_dir.name}", batch_id=task_dir.name, revision=digest)
         return AdapterRecord(**content, batch=batch)
 
     def _instruction(self, run: str, task_dir: Path) -> tuple[str, str] | None:
