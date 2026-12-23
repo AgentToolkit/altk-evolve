@@ -286,8 +286,13 @@ the multi-agent recording.
   (`find_tools`, reflection, pre-execute verifier, final-answer classifier)
   appear only inside those user turns. The messages come from the main agent's
   last call's recovered input plus its own output, so the resulting shape is
-  `system, user, (assistant, user)*, assistant`. Runs over 50 agent calls are
-  skipped with a warning. See the vendored
+  `system, user, (assistant, user)*, assistant`. The task message is the last
+  user message whose first line matches the intent; in a τ²-bench run (bundle
+  `benchmark: "tau2"`), whose intent is the task's test description, it is the
+  agent's first user message (the customer's opening line), and a missing or
+  empty intent is fine. Function-calling runs (`Assistant_tool_calls` steps) are
+  read from their structured capture (see [Consistency mining](#consistency-mining)).
+  Runs over 50 agent calls are skipped with a warning. See the vendored
   [cuga_agent_view.py](adapters/cuga_agent_view.py) for the recovery heuristic
   and two deliberate differences from the external source (the `## User Context`
   strip on the task message, and the output-source fix for the classifier
@@ -304,7 +309,9 @@ assistant turns, so they are rendered; in `conversion=agent_view` observations
 sit in user turns and are not rendered until the parser/renderer learns to
 include them. For richer failure grounding today, use `steps`; use `agent_view`
 when correct role attribution matters more (any later renderer or scorer that
-reads messages, including consistency-accurate IR prefixes).
+reads messages, including consistency-accurate IR prefixes). For accurate
+consistency mining, `consistency=true` adds the `cuga` renderer, which does
+show what came back after each call.
 
 ### What each record carries
 
@@ -336,6 +343,8 @@ reads messages, including consistency-accurate IR prefixes).
 | `task_manifest=<file>` | Only the tasks in a JSON file (`task_ids` or `tasks[].task_id`) or a text file with one ID per line (`#` comments). Combines with `task_ids`. |
 | `partitions=dev,test` | Only runs whose `metadata.partition` is listed. A listed partition that is not found ends the run with an error, and so does a value that lists none. |
 | `model=<name>` | The agent's model, recorded on the trajectory and in metadata. Overrides a bundle's `MODEL_NAME` default. |
+| `consistency=true` | Records for accurate consistency mining: `agent_view` messages plus each main-agent call's recorded input as `inference_steps`, and the `cuga` renderer's data. Implies `conversion=agent_view` (`conversion=steps` is an error). See [Consistency mining](#consistency-mining). |
+| `resample_model=<name>` | **(`consistency=true` only)** The model each inference step is replayed with. Default: the record's model (`model`, else the bundle's `MODEL_NAME`). |
 
 A directory of runs is mined into one namespace whatever its partitions, so
 mining train and dev together puts dev-derived guidelines into a namespace you
@@ -370,6 +379,71 @@ uv run python -m experiments.guideline_pipeline mine --adapter cuga --input path
 Drop `--dry-run` to mine. The built-in processor sets each guideline's `evidence`
 from the outcome, and its standard generator grounds extraction in the outcome's
 `failed_checks` and `detail`.
+
+### Consistency mining
+
+Accurate consistency mining resamples each agent call and scores how much the
+samples disagree. With `consistency=true` each record carries the main agent's
+calls as `inference_steps`, so every call is replayed with exactly what the agent
+was sent: the system prompt, CUGA's example conversation, the history and the
+`## Available Variables` block CUGA adds only at call time. CodeAct replies
+(reasoning + code) and function-calling text answers are `AnyAgent_content`
+steps; function-calling replies with tool calls are `AnyAgent_tool_calls` steps,
+replayed with the bound tools. The replayed inputs are what the agent received,
+so on AppWorld they include the `## User Context` block (the user's name, email
+and phone); the resampling model receives them again and debug artifacts contain
+them. The task description stays the task message without that block.
+
+The `cuga` renderer, which the profile names, shows the generator the agent's
+full system prompt (as the first call received it) as context, the task, and one
+`Step N: AGENT RESPONSE` section per call with its uncertainty marker, followed by
+what came back: in CodeAct runs the reflection model's summary of the execution
+result, in function-calling runs the tool results (with the customer's messages
+shown as `USER MESSAGE` sections). CUGA's example conversation is not rendered.
+See [cuga_consistency.py](adapters/cuga_consistency.py).
+
+**Recording requirements.** CUGA's SDK path (`CugaAgent.invoke`) does not record
+LLM-call inputs. Runs mined with `consistency=true` (and `agent_view`) need each
+main-agent step (`Raw_Assistant_Response`, and in function-calling runs
+`Assistant_tool_calls`) to carry its call in the step's `prompts`, which the
+harness records with a LangChain callback on the agent:
+
+| Prompt role | Value |
+| --- | --- |
+| `system` | the call's input as one flattened string (`langchain_core.messages.get_buffer_string`) |
+| `assistant` | the reply text |
+| `chat_messages_json` | **(function calling)** the input as OpenAI-format messages (`convert_to_openai_messages`), keeping `tool_calls` and tool results |
+| `tools_json` | **(function calling)** the bound tool schemas (the `tools` invocation parameter) |
+| `response_message_json` | **(function calling)** the response as an OpenAI-format message, keeping its `tool_calls` |
+
+The callback appends these through the tracker (`tracker.collect_prompt(role=..., value=...)`)
+from `on_chat_model_start` and `on_llm_end`; cuga-eval's
+`benchmarks/helpers/prompt_capture.py` (`PromptCaptureCallback`) is one implementation.
+With `consistency=true`, a run that yields no record ends with an error naming these requirements.
+
+A sample profile, [profiles/cuga_consistency.json](profiles/cuga_consistency.json),
+runs the accurate method with the `cuga` renderer: 5 samples per call, the first 15
+calls of a trajectory resampled and scored, `sbert_small` for text replies,
+`jaccard` on the function name and on the arguments for tool calls, and HIGH
+markers from uncertainty 0.15. Its model and provider are omitted, so they are
+captured when the profile is published. The resampling model is each step's
+`llm_params.model` (`resample_model`).
+
+**Where processing runs.** The `cuga` renderer is registered when
+`experiments.guideline_pipeline.adapters.cuga_consistency` is imported, which `mine --adapter cuga`
+does. A process that runs this profile without the adapter (the API's `POST /trajectories`,
+`evolve processing run`) must import that module first, or each trajectory fails with
+`Unknown trajectory renderer 'cuga'`. `experiments/` is not part of the installed package, so
+the renderer is not declared as an `altk_evolve.trajectory_renderers` entry point.
+
+```bash
+uv run evolve processing-profiles apply cuga-consistency \
+    --file experiments/guideline_pipeline/profiles/cuga_consistency.json --expected-revision 0
+
+uv run python -m experiments.guideline_pipeline mine --adapter cuga --input path/to/cuga_bundles \
+    --namespace cuga_consistency --processing-profile cuga-consistency \
+    --adapter-option consistency=true --dry-run
+```
 
 ## AppWorld
 

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "processors": [
+    {
+      "id": "guidelines",
+      "plugin": "evolve.guidelines",
+      "config": {
+        "guidelines_mode": "consistency",
+        "consistency_method": "accurate",
+        "segmentation_enabled": false,
+        "trajectory_renderer": "cuga",
+        "analysis_config": {
+          "aggregation": "mean",
+          "max_samples": 5,
+          "max_steps": 15,
+          "high_uncertainty_threshold": 0.15,
+          "skip_on_no_uncertainty": true,
+          "agents": [
+            {
+              "name": "AnyAgent_content",
+              "response_type": "text",
+              "metric": "sbert_small"
+            },
+            {
+              "name": "AnyAgent_tool_calls",
+              "response_type": "tool_calls",
+              "fields": [
+                {"name": "function_name", "metric": "jaccard"},
+                {"name": "function_arguments", "metric": "jaccard"}
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
