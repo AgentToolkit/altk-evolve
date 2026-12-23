@@ -1,5 +1,7 @@
 from altk_evolve.llm.guidelines.context import render_rules, render_supporting_context
+import hashlib
 import json
+import re
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -47,6 +49,7 @@ HIGH_MARKER_CAP = 5
 # their uncertainty cannot be marked — the skip gate has to ignore them too, or a trajectory
 # whose only uncertain step falls outside the window generates with no marker at all.
 MAX_RENDERED_STEPS = 50
+_DEBUG_ID_CHARS = 120
 
 
 def _strip_orphaned_tool_messages(messages: list[dict]) -> list[dict]:
@@ -80,6 +83,27 @@ def _strip_orphaned_tool_messages(messages: list[dict]) -> list[dict]:
 # strict providers (e.g. Groq) reject `name` on tool-role messages.
 _CHAT_COMPLETIONS_MESSAGE_KEYS = frozenset({"role", "content", "name", "tool_calls", "tool_call_id", "function_call", "refusal", "audio"})
 _TOOL_ROLE_MESSAGE_KEYS = frozenset({"role", "content", "tool_call_id"})
+
+
+def _debug_id(trace_id: object) -> str:
+    """A trace id as a debug file-name part: the whole id when it is already filesystem-safe.
+
+    Not a prefix: trajectories whose ids share their first characters (AppWorld's task
+    variants 07b42fd_1 / _2 / _3) must not overwrite each other's debug artifacts. An id
+    that has to be changed (characters outside ``[A-Za-z0-9_-]``, or longer than 120)
+    gets a short digest of the original, so ``run 1`` and ``run_1`` stay apart. The
+    result never contains ``.``, which separates it from a segment suffix (``.seg1``) and
+    from the artifact kind (``trajectory_ir.<id>``).
+    """
+    raw = str(trace_id)
+    if not raw:
+        return "unknown"
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", raw)
+    if safe == raw and len(raw) <= _DEBUG_ID_CHARS:
+        return raw
+    # surrogatepass: every Python string encodes, so naming a debug file can never raise.
+    digest = hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    return f"{safe[: _DEBUG_ID_CHARS - 9]}-{digest}"
 
 
 def _drop_non_input_message_keys(messages: list[dict]) -> list[dict]:
@@ -465,11 +489,11 @@ def _write_guidelines_debug(debug_dir: Path, trace_id: Any, results: list[Guidel
     """Serialise guideline results to a JSON debug artifact in `debug_dir`.
 
     Uses the trace_id prefix and optional suffix to distinguish per-segment artifacts
-    (e.g. "_seg1") from full-trajectory artifacts. Best-effort: delegates to
+    (e.g. ".seg1") from full-trajectory artifacts. Best-effort: delegates to
     _safe_write_debug so any write failure is logged and swallowed.
     """
     data = [{"task_description": r.task_description, "guidelines": [g.model_dump() for g in r.guidelines]} for r in results]
-    _safe_write_debug(debug_dir / f"guidelines_{str(trace_id)[:8]}{suffix}.json", data)
+    _safe_write_debug(debug_dir / f"guidelines_{_debug_id(trace_id)}{suffix}.json", data)
 
 
 def _generate_guideline_result(
@@ -492,7 +516,7 @@ def _generate_guideline_result(
 
     Applies the skip_on_no_uncertainty check scoped to the given step_range, renders
     the prompt, calls the LLM, and parses the response. debug_suffix distinguishes
-    per-segment artifacts (e.g. "_seg1") from full-trajectory artifacts ("").
+    per-segment artifacts (e.g. ".seg1") from full-trajectory artifacts ("").
     """
     config = config or {}
     skip_on_no_uncertainty = config.get("skip_on_no_uncertainty", DEFAULT_SKIP_ON_NO_UNCERTAINTY)
@@ -504,19 +528,22 @@ def _generate_guideline_result(
             step_uncertainties = {k: v for k, v in step_uncertainties.items() if start <= k <= end}
         # Only steps the prompt will actually render can carry a marker, so uncertainty
         # beyond that window must not keep the trajectory alive — otherwise generation runs
-        # against a prompt that explains markers it does not contain.
-        step_uncertainties = {k: v for k, v in step_uncertainties.items() if k <= MAX_RENDERED_STEPS}
+        # against a prompt that explains markers it does not contain. The window is the
+        # default rendering's; a caller-supplied renderer decides its own scope.
+        if trajectory_renderer is None:
+            step_uncertainties = {k: v for k, v in step_uncertainties.items() if k <= MAX_RENDERED_STEPS}
         has_uncertain_steps = bool(step_uncertainties) and max(step_uncertainties.values()) > 0
         if not has_uncertain_steps:
+            window = f" (1-{MAX_RENDERED_STEPS})" if trajectory_renderer is None else ""
             if not step_uncertainties:
                 logger.info(
                     f"Skipping guideline generation{' for segment' + debug_suffix if debug_suffix else ''}: "
-                    f"all renderable steps (1-{MAX_RENDERED_STEPS}) had undefined consistency (no valid decisions recorded)"
+                    f"all renderable steps{window} had undefined consistency (no valid decisions recorded)"
                 )
             else:
                 logger.info(
                     f"Skipping guideline generation{' for segment' + debug_suffix if debug_suffix else ''}: "
-                    f"no renderable step (1-{MAX_RENDERED_STEPS}) with non-zero uncertainty"
+                    f"no renderable step{window} with non-zero uncertainty"
                 )
             return GuidelineGenerationResult(guidelines=[], task_description=task_description)
 
@@ -542,7 +569,7 @@ def _generate_guideline_result(
     )
 
     if debug_dir:
-        _safe_write_text_debug(debug_dir / f"prompt_{str(trace_id)[:8]}{debug_suffix}.txt", prompt)
+        _safe_write_text_debug(debug_dir / f"prompt_{_debug_id(trace_id)}{debug_suffix}.txt", prompt)
 
     # Hoisted above the constrained/unconstrained branch so BOTH egress paths send
     # the same redacted messages and the hook fires exactly once per generation.
@@ -692,7 +719,7 @@ def generate_consistency_guidelines(
             logger.warning(f"Could not create debug dir {debug_dir}: {e} — debug artifacts will be skipped")
             debug_dir = None
         else:
-            _safe_write_debug(debug_dir / f"trajectory_{str(trace_id)[:8]}.json", trajectory)
+            _safe_write_debug(debug_dir / f"trajectory_{_debug_id(trace_id)}.json", trajectory)
 
     supported_params = get_supported_openai_params(
         model=options.guidelines_model,
@@ -779,11 +806,13 @@ def generate_consistency_guidelines(
     logger.info(f"Computing consistency score card for {trajectory_ir.get('name', '')}")
     score_card, trajectory_ir = analyze_consistency(trajectory=trajectory_ir, config=config)
     if debug_dir:
-        _safe_write_debug(debug_dir / f"trajectory_ir_{str(trace_id)[:8]}_cns.json", trajectory_ir)
+        # "trajectory_ir." rather than "trajectory_ir_": the input trajectory is "trajectory_<id>",
+        # and an id beginning "ir_" must not name the same file.
+        _safe_write_debug(debug_dir / f"trajectory_ir.{_debug_id(trace_id)}_cns.json", trajectory_ir)
 
     consistency_data = parse_consistency_score_card(score_card)
     if debug_dir:
-        _safe_write_debug(debug_dir / f"consistency_score_card_{str(trace_id)[:8]}.json", score_card)
+        _safe_write_debug(debug_dir / f"consistency_score_card_{_debug_id(trace_id)}.json", score_card)
 
     # .get, not [], because a caller-supplied IR need not carry a task — the key is
     # transform_trajectory_to_IR's own output, not part of what a caller must provide.
@@ -829,7 +858,7 @@ def generate_consistency_guidelines(
                 task_description=subtask.generalized_description,
                 step_range=(subtask.start_step, subtask.end_step),
                 constrained_decoding_supported=constrained_decoding_supported,
-                debug_suffix=f"_seg{i}",
+                debug_suffix=f".seg{i}",
                 config=config,
                 debug_dir=debug_dir,
                 trace_id=trace_id,
@@ -893,7 +922,7 @@ def _generate_fast_guideline_result(
     )
 
     if debug_dir:
-        _safe_write_text_debug(debug_dir / f"prompt_{str(trace_id)[:8]}{debug_suffix}.txt", prompt)
+        _safe_write_text_debug(debug_dir / f"prompt_{_debug_id(trace_id)}{debug_suffix}.txt", prompt)
 
     llm_messages = dispatch_llm_pre_call(
         [{"role": "user", "content": prompt}], purpose="consistency_guidelines_fast", model=options.guidelines_model
@@ -989,7 +1018,7 @@ def generate_consistency_guidelines_fast(
             logger.warning(f"Could not create debug dir {debug_dir}: {e} — debug artifacts will be skipped")
             debug_dir = None
         else:
-            _safe_write_debug(debug_dir / f"trajectory_{str(trace_id)[:8]}.json", trajectory)
+            _safe_write_debug(debug_dir / f"trajectory_{_debug_id(trace_id)}.json", trajectory)
 
     is_groq = options.custom_llm_provider == "groq" or options.guidelines_model.startswith("groq/")
     supported_params = get_supported_openai_params(
@@ -1062,7 +1091,7 @@ def generate_consistency_guidelines_fast(
                 constrained_decoding_supported=constrained_decoding_supported,
                 debug_dir=debug_dir,
                 trace_id=trace_id,
-                debug_suffix=f"_seg{i}",
+                debug_suffix=f".seg{i}",
                 options=options,
                 supporting_context=render_supporting_context(trajectory.get("context_messages")),
                 rules=trajectory.get("rules"),
