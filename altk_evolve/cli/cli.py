@@ -58,6 +58,62 @@ def get_client() -> EvolveClient:
 register_retention_commands(retention_app, lambda: get_client())
 
 
+@app.callback()
+def _global_options(
+    local: Annotated[
+        bool,
+        typer.Option(
+            "--local",
+            help="Use one home directory: settings from <home>/config.env, data and database under <home>. "
+            "Give it before the command, as `evolve --local entities list ...`. On whenever $EVOLVE_HOME is set.",
+        ),
+    ] = False,
+    home: Annotated[
+        Optional[str],
+        typer.Option(
+            "--home", metavar="DIR", help="The home directory for --local (default: $EVOLVE_HOME, else ~/.evolve). Implies --local."
+        ),
+    ] = None,
+) -> None:
+    # Applied by the `evolve` command (altk_evolve.launch) before this module was imported, since
+    # Evolve's settings objects are built at import. Here they only show in --help, unless this app
+    # was run some other way, when they can't take effect.
+    import os
+
+    from altk_evolve.local import HOME_ENV
+
+    if (local or home) and not os.environ.get(HOME_ENV):
+        err_console.print("[yellow]--local and --home take effect only through the `evolve` command.[/yellow]")
+
+
+# =============================================================================
+# Server
+# =============================================================================
+
+
+@app.command("serve")
+def serve(
+    transport: Annotated[str, typer.Option(help="MCP transport: stdio or sse.")] = "stdio",
+    host: Annotated[str, typer.Option(help="Host for the SSE transport.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port for the SSE transport.")] = 8201,
+    dashboard: Annotated[
+        Optional[bool],
+        typer.Option(
+            "--dashboard/--no-dashboard",
+            help="With stdio, also serve the web UI and REST API on 127.0.0.1:8000 (default: on; EVOLVE_DASHBOARD=false turns it off). "
+            "The API has no authentication.",
+        ),
+    ] = None,
+) -> None:
+    """Run the Evolve MCP server: the same server as `evolve-mcp`, which stays for MCP client configs."""
+    from altk_evolve.frontend.mcp.__main__ import main as mcp_main
+
+    argv = ["--transport", transport, "--host", host, "--port", str(port)]
+    if dashboard is not None:
+        argv.append("--dashboard" if dashboard else "--no-dashboard")
+    mcp_main(argv)
+
+
 # =============================================================================
 # Namespace Commands
 # =============================================================================

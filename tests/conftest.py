@@ -5,6 +5,13 @@ from unittest.mock import Mock, patch
 
 
 @pytest.fixture(scope="function", autouse=True)
+def no_startup_llm_check(monkeypatch):
+    """A server started in a test doesn't check its models: with EVOLVE_HOME set in the shell that
+    runs the tests, it would, and send a real request. Tests of the check give their own environ."""
+    monkeypatch.setenv("EVOLVE_LLM_CHECK", "false")
+
+
+@pytest.fixture(scope="function", autouse=True)
 def mock_sentence_transformer(request, monkeypatch):
     """
     Mock SentenceTransformer for unit tests only to prevent network calls and hanging.
