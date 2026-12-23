@@ -763,6 +763,13 @@ the `tau` renderer: 5 samples for every call (`max_steps` 1000), `sbert_small` f
 tool calls (so a reworded free-text argument is not disagreement), and HIGH markers from
 uncertainty 0.15. Model and provider are captured when the profile is published.
 
+**Where processing runs.** The `tau` renderer is registered when
+`experiments.guideline_pipeline.adapters.tau_consistency` is imported, which `mine --adapter tau`
+does. A process that runs this profile without the adapter (the API's `POST /trajectories`,
+`evolve processing run`) must import that module first, or each trajectory fails with
+`Unknown trajectory renderer 'tau'`. `experiments/` is not part of the installed package, so the
+renderer is not declared as an `altk_evolve.trajectory_renderers` entry point.
+
 ```bash
 uv run evolve processing-profiles apply tau-consistency \
     --file experiments/guideline_pipeline/profiles/tau_consistency.json --expected-revision 0
