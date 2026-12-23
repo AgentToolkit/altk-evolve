@@ -1,4 +1,4 @@
-"""The tau-retail adapter, on hand-written synthetic task files: no LLM, no network."""
+"""The tau adapter (earlier tau-retail) on hand-written synthetic task files: no LLM, no network."""
 
 from __future__ import annotations
 
@@ -357,15 +357,17 @@ def test_adapter_options_configure_a_copy():
     assert isinstance(adapter, TauRetailAdapter) and adapter is not ADAPTERS["tau-retail"]
     assert (adapter.include_policy, adapter.include_scenario, adapter.splits) == (True, True, frozenset({"train", "dev"}))
     assert ADAPTERS["tau-retail"] == TauRetailAdapter()
-    with pytest.raises(ValueError, match="Unknown tau-retail option 'policy'"):
+    # tau-retail is the adapter's earlier name: the same adapter as tau.
+    assert ADAPTERS["tau-retail"] is ADAPTERS["tau"] and ADAPTERS["tau"].name == "tau"
+    with pytest.raises(ValueError, match="Unknown tau option 'policy'"):
         get_adapter("tau-retail", {"policy": "true"})
     # A typo is an error, not a silent false (bool("False") is True, and "ture" is not false either).
     for value in ("maybe", "ture", "2"):
-        with pytest.raises(ValueError, match="tau-retail option include_policy must be true or false"):
+        with pytest.raises(ValueError, match="tau option include_policy must be true or false"):
             get_adapter("tau-retail", {"include_policy": value})
     # An empty filter (say, an unset shell variable) would mean "no filter", so it is refused.
     for empty in ("", " , "):
-        with pytest.raises(ValueError, match="tau-retail option splits names nothing"):
+        with pytest.raises(ValueError, match="tau option splits names nothing"):
             get_adapter("tau-retail", {"splits": empty})
 
 
@@ -455,9 +457,9 @@ def test_registered_and_mined_end_to_end(client: EvolveClient, capsys: pytest.Ca
     assert cli.main([*argv, "--dry-run", "--adapter-option", "include_policy=true"]) == 0
     assert capsys.readouterr().out.strip() == "dry run: 2 valid, 0 failed"
     assert cli.main([*argv, "--dry-run", "--adapter-option", "include_policy=maybe"]) == 2
-    assert "tau-retail option include_policy must be true or false" in capsys.readouterr().err
+    assert "tau option include_policy must be true or false" in capsys.readouterr().err
     assert cli.main([*argv, "--dry-run", "--adapter-option", "splits="]) == 2
-    assert "tau-retail option splits names nothing" in capsys.readouterr().err
+    assert "tau option splits names nothing" in capsys.readouterr().err
 
     # Through a profile, the outcome becomes evidence and a re-run skips both checkpointed tasks.
     report = mine(ADAPTERS["tau-retail"].records(FIXTURES), client, namespace_id="memories", processing_profile="echo")

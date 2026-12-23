@@ -5,10 +5,13 @@ from collections.abc import Mapping
 from experiments.guideline_pipeline.adapters.appworld import AppWorldAdapter
 from experiments.guideline_pipeline.adapters.base import Adapter, AdapterRecord, ConfigurableAdapter
 from experiments.guideline_pipeline.adapters.cuga import CugaAdapter
-from experiments.guideline_pipeline.adapters.tau import TauRetailAdapter
+from experiments.guideline_pipeline.adapters.tau import ALIAS as TAU_ALIAS
+from experiments.guideline_pipeline.adapters.tau import TauAdapter
 from experiments.guideline_pipeline.adapters.vakra import VakraAdapter
 
-ADAPTERS: dict[str, Adapter] = {adapter.name: adapter for adapter in (AppWorldAdapter(), CugaAdapter(), TauRetailAdapter(), VakraAdapter())}
+ADAPTERS: dict[str, Adapter] = {adapter.name: adapter for adapter in (AppWorldAdapter(), CugaAdapter(), TauAdapter(), VakraAdapter())}
+# The tau adapter's earlier name.
+ADAPTERS[TAU_ALIAS] = ADAPTERS["tau"]
 
 
 def get_adapter(name: str, options: Mapping[str, str] | None = None) -> Adapter:

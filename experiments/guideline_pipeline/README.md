@@ -634,7 +634,13 @@ The CUGA sample profile is used here as is. Evaluating
 retrieval on the held-out queries is not part of this stage; a later eval stage
 will read the manifest.
 
-## tau-retail
+## tau
+
+The `tau` adapter (named `tau-retail` before it also read τ²-bench runs; `--adapter tau-retail`
+still works) reads τ-bench runs in two forms: exported as one text file per task (below), or,
+with `consistency=true`, a τ²-bench run's own `results.json` for accurate consistency mining
+(see [tau2 consistency mining](#tau2-consistency-mining)). Text-export records keep the
+batch source `tau-retail`, so namespaces mined before the rename are not reprocessed.
 
 Reads τ-bench retail runs exported as one text file per task. `--input` is a
 directory of `task_*.txt` files (read in task-number order, not recursively) or
@@ -691,6 +697,11 @@ Options (`--adapter-option KEY=VALUE`):
 | `include_scenario=true` | Add the user simulator's scenario as a `system` context message. It holds facts the agent never had, so guidelines mined with it can encode them. |
 | `splits=train` | Only tasks in these splits. Without `split_file`, a task's split is the `split=` its header records: a task without one is skipped with a warning, and a listed split that no task records ends the run with an error. A value that lists no split is an error. |
 | `split_file=<split_tasks.json>` | Select task IDs using tau2's `split_tasks.json` (a JSON object mapping each split to its task IDs) for explicit `splits=` selection. A task is matched on the number in its file name (`task_12.txt` is task `12`). Without `splits=`, tasks marked `test*` by either the file or header are skipped (case-insensitive). A listed split that the file lacks is an error. |
+| `consistency=true` | Read a τ²-bench run's `results.json` (the run directory or the file) instead of text exports, into records for accurate consistency mining. `include_policy` and `include_scenario` do not apply, and `splits` needs `split_file`. See [tau2 consistency mining](#tau2-consistency-mining). |
+| `tasks=1,7` | **(`consistency=true` only)** Only these task IDs. |
+| `trial=0` | **(`consistency=true` only)** Which trial of each task to read (default 0). |
+| `resample_model=<name>` | **(`consistency=true` only)** The model each call is replayed with. Default: the captured model, without a `litellm_proxy/` prefix. |
+| `samples_from=<dir>` | **(`consistency=true` only)** Reuse the resamples of an earlier run: its debug directory, or a directory of per-task debug directories (`<dir>/<task_id>/trajectory_ir.<task_id>_cns.json`). Each step takes the first unused cached step with the same name and recorded response; the rest are resampled. |
 
 Context is supporting history: the extractor sees it, but it is not counted as
 new material.
@@ -702,7 +713,7 @@ run over `base` holds both in one directory and its headers can record at most
 `split=base`. These headers alone cannot protect test tasks: the default retains them with an unknown-split warning. Pass tau2's split file to mine only the training tasks:
 
 ```bash
-uv run python -m experiments.guideline_pipeline mine --adapter tau-retail \
+uv run python -m experiments.guideline_pipeline mine --adapter tau \
     --input runs/tau-retail-base/trajectories --namespace tau_retail \
     --processing-profile guidelines-consistency \
     --adapter-option include_policy=true \
@@ -712,6 +723,63 @@ uv run python -m experiments.guideline_pipeline mine --adapter tau-retail \
 
 When the runs record their split in each header (`split=train`), `splits=train`
 alone selects on it.
+
+### tau2 consistency mining
+
+With `consistency=true` the adapter reads a τ²-bench run of a two-phase ReAct agent (per turn,
+a THINK call without tools, then an ACT call with them) and turns each selected simulation
+into a record whose `inference_steps` are every agent LLM call, replayed with exactly its
+captured input. THINK outputs and ACT text replies are `AnyAgent_content` steps; ACT tool calls
+are `AnyAgent_tool_calls` steps with the bound tools. In `messages`, each turn's reasoning is
+its own assistant message before that turn's response, so every call is one assistant message
+(the fixed opening greeting is an assistant message too, but not a call). The task description
+is the customer's first message. A task in a `test*` split of `split_file` is skipped unless
+`splits=` names it. See [tau_consistency.py](adapters/tau_consistency.py).
+
+The `tau` renderer, which the profile names, shows the generator the system prompt, the user
+messages, each turn's `AGENT REASONING` and `AGENT RESPONSE` (text reply or tool calls) with
+uncertainty markers, and the tool results. A flagged tool call's marker says whether the tool
+or its arguments varied across the samples.
+
+**Recording requirements.** τ²-bench keeps neither the THINK reasoning (it never enters the
+conversation) nor the calls' inputs, so the agent has to record them: every agent message
+after the opening greeting carries, in `raw_data.react_capture`,
+
+```json
+{"model": "<agent model>",
+ "think": {"messages": [...], "tools": null, "output": "<reasoning>"},
+ "act":   {"messages": [...], "tools": [<OpenAI tool schema>, ...]}}
+```
+
+where `think.messages` and `act.messages` are the exact inputs of that turn's two calls (system
+prompt, conversation, and the THINK / ACT instruction; the ACT instruction carries the
+reasoning) in LiteLLM's message format. A simulation with an agent message lacking the capture
+is skipped with a warning, and a run in which no selected simulation can be read ends with an
+error naming these requirements.
+
+[profiles/tau_consistency.json](profiles/tau_consistency.json) runs the accurate method with
+the `tau` renderer: 5 samples for every call (`max_steps` 1000), `sbert_small` for text
+(reasoning and replies), `jaccard` on the function name and `sbert_small` on the arguments of
+tool calls (so a reworded free-text argument is not disagreement), and HIGH markers from
+uncertainty 0.15. Model and provider are captured when the profile is published.
+
+**Where processing runs.** The `tau` renderer is registered when
+`experiments.guideline_pipeline.adapters.tau_consistency` is imported, which `mine --adapter tau`
+does. A process that runs this profile without the adapter (the API's `POST /trajectories`,
+`evolve processing run`) must import that module first, or each trajectory fails with
+`Unknown trajectory renderer 'tau'`. `experiments/` is not part of the installed package, so the
+renderer is not declared as an `altk_evolve.trajectory_renderers` entry point.
+
+```bash
+uv run evolve processing-profiles apply tau-consistency \
+    --file experiments/guideline_pipeline/profiles/tau_consistency.json --expected-revision 0
+
+uv run python -m experiments.guideline_pipeline mine --adapter tau --input runs/<captured_train_run> \
+    --namespace tau2_airline --processing-profile tau-consistency \
+    --adapter-option consistency=true \
+    --adapter-option split_file=tau2-bench/data/tau2/domains/airline/split_tasks.json \
+    --adapter-option splits=train --dry-run
+```
 
 ## Writing an adapter
 
