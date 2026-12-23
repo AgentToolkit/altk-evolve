@@ -17,6 +17,9 @@ original flattened shape — every action is an ``execute_ipython`` function cal
 observation is an assistant ``OBSERVATION:`` message. ``conversion=agent_view`` is a
 single-agent reconstruction built with :mod:`.cuga_agent_view`: only the main agent's
 calls are assistant turns and everything the agent received stays in user turns.
+``consistency=true`` adds, on top of the agent view, each main-agent call's recorded input
+as ``inference_steps`` and the data of the ``cuga`` renderer (:mod:`.cuga_consistency`), for
+accurate consistency mining.
 """
 
 from __future__ import annotations
@@ -34,6 +37,8 @@ from altk_evolve.processing import TrajectoryBatch, TrajectoryOutcome
 
 from experiments.guideline_pipeline.adapters.base import AdapterRecord, option_boolean, option_names
 from experiments.guideline_pipeline.adapters.cuga_agent_view import agent_messages
+from experiments.guideline_pipeline.adapters.cuga_consistency import annotate
+from experiments.guideline_pipeline.adapters.cuga_consistency import inference_steps as inference_steps_of
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +76,12 @@ class CugaAdapter:
     - ``include_system_prompt``, ``include_summaries``: in ``steps`` only, add the
       agent's system prompt and reflection summaries to ``context_messages``. Rejected
       in ``agent_view`` where that content already lives in ``messages``.
+    - ``consistency``: ``true`` builds records for accurate consistency mining (see
+      :mod:`.cuga_consistency`): ``agent_view`` messages plus each main-agent call's
+      recorded input as ``inference_steps``, and the render data of the ``cuga``
+      renderer. Implies ``conversion=agent_view``; ``conversion=steps`` is rejected.
+    - ``resample_model``: the model the inference steps are replayed with (default: the
+      record's model). Only with ``consistency=true``.
     - ``task_ids``, ``task_manifest``, ``partitions``, ``model``: filter tasks or
       record the agent's model on each trajectory.
     """
@@ -82,12 +93,14 @@ class CugaAdapter:
     task_ids: frozenset[str] = field(default_factory=frozenset)
     partitions: frozenset[str] = field(default_factory=frozenset)
     model: str | None = None
+    consistency: bool = False
+    resample_model: str | None = None
 
     def configure(self, options: Mapping[str, str]) -> CugaAdapter:
         changes: dict[str, Any] = {}
         task_ids = set(self.task_ids)
         for key, value in options.items():
-            if key in ("include_system_prompt", "include_summaries"):
+            if key in ("include_system_prompt", "include_summaries", "consistency"):
                 changes[key] = option_boolean(SOURCE, key, value)
             elif key == "task_ids":
                 task_ids.update(option_names(SOURCE, key, value))
@@ -95,7 +108,7 @@ class CugaAdapter:
                 task_ids.update(load_task_manifest(Path(value)))
             elif key == "partitions":
                 changes[key] = frozenset(option_names(SOURCE, key, value))
-            elif key == "model":
+            elif key in ("model", "resample_model"):
                 changes[key] = value or None
             elif key == "conversion":
                 if value not in _CONVERSIONS:
@@ -103,8 +116,15 @@ class CugaAdapter:
                 changes[key] = value
             else:
                 raise ValueError(
-                    f"Unknown cuga option {key!r} (expected conversion, include_system_prompt, include_summaries, task_ids, task_manifest, partitions, model)"
+                    f"Unknown cuga option {key!r} (expected conversion, consistency, resample_model, include_system_prompt, include_summaries, task_ids, task_manifest, partitions, model)"
                 )
+        if changes.get("consistency") or (self.consistency and "consistency" not in changes):
+            # Inference steps come from the main agent's recorded calls, which only the agent view reads.
+            if changes.get("conversion", "agent_view") != "agent_view":
+                raise ValueError("cuga option consistency=true needs conversion=agent_view (it implies it), not conversion=steps")
+            changes["conversion"] = "agent_view"
+        elif "resample_model" in changes and changes["resample_model"] is not None:
+            raise ValueError("cuga option resample_model needs consistency=true")
         merged = replace(self, **changes, task_ids=frozenset(task_ids))
         # agent_view's messages already carry the system prompt (verbatim) and the reflection
         # summaries (inside user turns), so adding them to context_messages would duplicate
@@ -146,7 +166,9 @@ class CugaAdapter:
                 if self.task_ids and task_file.stem not in self.task_ids:
                     continue
                 task = _read_json(task_file)
-                if not (isinstance(intent := task.get("intent"), str) and intent.strip()):
+                # The agent view locates the task in the agent's own input, so only the
+                # flattened steps conversion needs an intent (it is that record's task).
+                if self.conversion == "steps" and not (isinstance(intent := task.get("intent"), str) and intent.strip()):
                     logger.warning("skipped %s/%s: no intent", run_dir.name, task_file.stem)
                     continue
                 record = self.record(
@@ -157,12 +179,18 @@ class CugaAdapter:
                     experiment=experiment,
                     partition=partition,
                     default_model=default_model,
+                    tau2=metadata.get("benchmark") == "tau2",
                 )
                 if record is None:
                     continue
                 read += 1
                 yield record
         if not read:
+            if self.consistency:
+                raise ValueError(
+                    f"read no CUGA task beneath {path} for consistency mining: its main-agent calls need recorded "
+                    "prompts (see the CUGA section of the guideline pipeline README, 'Recording requirements')"
+                )
             logger.warning("read no CUGA task beneath %s", path)
 
     def record(
@@ -175,6 +203,7 @@ class CugaAdapter:
         experiment: str | None = None,
         partition: str | None = None,
         default_model: str | None = None,
+        tau2: bool = False,
     ) -> AdapterRecord | None:
         """Build one record from a parsed task file and its evaluation entry (if any).
 
@@ -195,11 +224,24 @@ class CugaAdapter:
             "score": task.get("score"),
             "pass_percentage": evaluation.get("pass_percentage"),
         }
+        inference_steps = None
         if self.conversion == "agent_view":
-            built = self._agent_view_messages(run, task_id, task, steps)
+            built = self._agent_view_messages(run, task_id, task, steps, first_user_is_task=tau2)
             if built is None:
                 return None
             messages, context_messages = built
+            if self.consistency:
+                replay_model = self.resample_model or resolved_model
+                if not replay_model:
+                    logger.warning("skipped %s/%s: no model to replay its calls with (set model or resample_model)", run, task_id)
+                    return None
+                recorded = {**task, "steps": steps}
+                try:
+                    messages = annotate(messages, recorded, first_user_is_task=tau2)
+                    inference_steps = inference_steps_of(recorded, replay_model)
+                except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                    logger.warning("skipped %s/%s: %s", run, task_id, exc)
+                    return None
         else:
             messages = [{"role": "user", "content": task.get("intent") or ""}, *agent_steps(steps)]
             context_messages = self._context(steps)
@@ -211,6 +253,8 @@ class CugaAdapter:
             "metadata": {key: value for key, value in metadata.items() if value is not None},
             "outcome": _outcome(_success(task, steps, result), evaluation),
         }
+        if inference_steps is not None:
+            content["inference_steps"] = inference_steps
         # The revision is a digest of exactly what processors see, so a corrected
         # task file, results entry or option change is reprocessed; nothing else is.
         digest = hashlib.sha256(json.dumps(_plain(content), sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
@@ -218,7 +262,7 @@ class CugaAdapter:
         return AdapterRecord(**content, batch=batch)
 
     def _agent_view_messages(
-        self, run: str, task_id: str, task: dict, steps: list[dict]
+        self, run: str, task_id: str, task: dict, steps: list[dict], *, first_user_is_task: bool = False
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
         """The agent-view messages and (empty) context_messages for one task, or None.
 
@@ -230,7 +274,9 @@ class CugaAdapter:
         per-task skip, so one bad task does not stop the generator.
         """
         try:
-            messages = agent_messages({**task, "steps": steps}, drop_examples=True, strip_last_available_variables=True)
+            messages = agent_messages(
+                {**task, "steps": steps}, drop_examples=True, strip_last_available_variables=True, first_user_is_task=first_user_is_task
+            )
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             logger.warning("skipped %s/%s: %s", run, task_id, exc)
             return None
@@ -620,7 +666,10 @@ def _has_intent(task_file: Path) -> bool:
         task = _read_json(task_file)
     except (OSError, ValueError):  # a malformed or non-object file is not a task here; reading a run reports it
         return False
-    return isinstance(intent := task.get("intent"), str) and bool(intent.strip())
+    if not isinstance(intent := task.get("intent"), str):
+        return False
+    # τ²-bench runs may record an empty intent; their task files still hold the steps.
+    return bool(intent.strip()) or isinstance(task.get("steps"), list)
 
 
 def _data(step: dict) -> str:
