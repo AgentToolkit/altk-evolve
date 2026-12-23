@@ -499,6 +499,13 @@ top-level argument) and scored with `jaccard` on the API name (weight 0.6) and o
 arguments (0.4), and HIGH markers from uncertainty 0.25. Model and provider are captured when
 the profile is published.
 
+**Where processing runs.** The `appworld` renderer is registered when
+`experiments.guideline_pipeline.adapters.appworld_consistency` is imported, which
+`mine --adapter appworld` does. A process that runs this profile without the adapter (the API's
+`POST /trajectories`, `evolve processing run`) must import that module first, or each trajectory
+fails with `Unknown trajectory renderer 'appworld'`. `experiments/` is not part of the installed
+package, so the renderer is not declared as an `altk_evolve.trajectory_renderers` entry point.
+
 ```bash
 uv run evolve processing-profiles apply appworld-consistency \
     --file experiments/guideline_pipeline/profiles/appworld_consistency.json --expected-revision 0
