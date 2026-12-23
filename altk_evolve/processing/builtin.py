@@ -145,6 +145,20 @@ class GuidelineConfig(GuidelineRuntime):
         return self
 
 
+def _message_text(content: Any) -> str | None:
+    """A message's text: string content, or its text blocks joined; None when it has none."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = [
+            block["text"]
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+        ]
+        return "\n".join(texts) if texts else None
+    return None
+
+
 def _inference_ir(trajectory: Trajectory) -> dict | None:
     """The consistency IR for a trajectory's captured calls, or None to derive one from messages.
 
@@ -160,18 +174,16 @@ def _inference_ir(trajectory: Trajectory) -> dict | None:
     # prompt's task, and what consolidation clusters and retrieval rank on). A task message
     # may carry ``evolve_task_description``: the task itself, without the boilerplate its
     # content wraps it in (a fixed lead-in, the user's identity), which would otherwise make
-    # every task look alike. The override is read whatever form the content takes.
+    # every task look alike. The override is read whatever form the content takes; without
+    # one, the task is that message's text (a string, or its text blocks), so a later user
+    # message never stands in for it.
     task = None
     for message in [*trajectory.context_messages, *trajectory.messages]:
         if message.get("role") != "user" or message.get("evolve_context"):
             continue
         override = message.get("evolve_task_description")
-        if isinstance(override, str) and override.strip():
-            task = override
-            break
-        if isinstance(message.get("content"), str):
-            task = message["content"]
-            break
+        task = override if isinstance(override, str) and override.strip() else _message_text(message.get("content"))
+        break
     return {
         "task": task or "Task instruction not provided",
         "name": f"Trajectory {str(trajectory.trace_id or '')[:8]}",

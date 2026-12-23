@@ -92,7 +92,8 @@ def _debug_id(trace_id: object) -> str:
     variants 07b42fd_1 / _2 / _3) must not overwrite each other's debug artifacts. An id
     that has to be changed (characters outside ``[A-Za-z0-9_-]``, or longer than 120)
     gets a short digest of the original, so ``run 1`` and ``run_1`` stay apart. The
-    result never contains ``.``, which separates it from a segment suffix (``.seg1``).
+    result never contains ``.``, which separates it from a segment suffix (``.seg1``) and
+    from the artifact kind (``trajectory_ir.<id>``).
     """
     raw = str(trace_id)
     if not raw:
@@ -100,7 +101,8 @@ def _debug_id(trace_id: object) -> str:
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", raw)
     if safe == raw and len(raw) <= _DEBUG_ID_CHARS:
         return raw
-    digest = hashlib.sha256(raw.encode()).hexdigest()[:8]
+    # surrogatepass: every Python string encodes, so naming a debug file can never raise.
+    digest = hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()[:8]
     return f"{safe[: _DEBUG_ID_CHARS - 9]}-{digest}"
 
 
@@ -804,7 +806,9 @@ def generate_consistency_guidelines(
     logger.info(f"Computing consistency score card for {trajectory_ir.get('name', '')}")
     score_card, trajectory_ir = analyze_consistency(trajectory=trajectory_ir, config=config)
     if debug_dir:
-        _safe_write_debug(debug_dir / f"trajectory_ir_{_debug_id(trace_id)}_cns.json", trajectory_ir)
+        # "trajectory_ir." rather than "trajectory_ir_": the input trajectory is "trajectory_<id>",
+        # and an id beginning "ir_" must not name the same file.
+        _safe_write_debug(debug_dir / f"trajectory_ir.{_debug_id(trace_id)}_cns.json", trajectory_ir)
 
     consistency_data = parse_consistency_score_card(score_card)
     if debug_dir:

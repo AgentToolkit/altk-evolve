@@ -225,3 +225,24 @@ def test_default_rendering_window_does_not_gate_a_named_renderer(with_renderer):
     # The only uncertain step lies beyond the default rendering's window: the default
     # rendering skips the trajectory, a renderer that may show the step does not.
     assert llm.called is with_renderer
+
+
+def test_debug_ids_never_raise_and_artifact_kinds_stay_apart():
+    from altk_evolve.llm.guidelines.consistency_guidelines import _debug_id
+
+    # An unpaired surrogate cannot stop generation through its debug file name.
+    assert _debug_id("run\ud800").startswith("run_-")
+    # The analysed IR ("trajectory_ir.<id>_cns") can no longer equal an input trajectory's
+    # name ("trajectory_<id>") for an id that begins "ir_".
+    assert f"trajectory_ir.{_debug_id('task_1234')}_cns.json" != f"trajectory_{_debug_id('ir_task_1234_cns')}.json"
+
+
+def test_task_is_the_first_user_message_even_as_text_blocks():
+    from altk_evolve.processing.builtin import _inference_ir
+
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "Solve A"}, {"type": "image_url", "image_url": {"url": "x"}}]},
+        {"role": "assistant", "content": "a"},
+        {"role": "user", "content": "Thanks"},
+    ]
+    assert _inference_ir(Trajectory(messages=messages, trace_id="t", inference_steps=STEPS[:1]))["task"] == "Solve A"
