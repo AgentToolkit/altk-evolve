@@ -1,4 +1,6 @@
-"""τ-bench retail: one human-readable ``task_*.txt`` trajectory per task.
+"""τ-bench runs (the ``tau`` adapter, earlier ``tau-retail``): one human-readable ``task_*.txt``
+trajectory per task; with ``consistency=true``, a τ²-bench ``results.json`` instead (see
+:mod:`.tau_consistency`).
 
 Each file is a run of sections separated by ``=====`` rules (five or more), each
 named by its first line and optionally underlined with ``----``::
@@ -45,10 +47,19 @@ from typing import Any, Literal
 from altk_evolve.processing import TrajectoryBatch, TrajectoryOutcome
 
 from experiments.guideline_pipeline.adapters.base import AdapterRecord, option_boolean, option_names
+from experiments.guideline_pipeline.adapters.cached_samples import attach_cached_samples, cached_ir_steps
+from experiments.guideline_pipeline.adapters.tau_consistency import events, inference_steps, plain_model, record_messages
 
 logger = logging.getLogger(__name__)
 
+NAME = "tau"
+# The adapter's earlier name, still accepted by --adapter.
+ALIAS = "tau-retail"
+# Batch source of the text-export records. It was the adapter's name; it stays, so namespaces
+# mined before the rename keep their batches and do not reprocess every task.
 SOURCE = "tau-retail"
+# Batch source of consistency=true records (tau2 results.json).
+CONSISTENCY_SOURCE = "tau"
 SUCCESS_REWARD = 1.0  # τ-bench rewards are 0 or 1; anything below full reward is a failure
 DETAIL_CHARS = 2000
 # render_supporting_context truncates each JSON-rendered context message at 2000 chars;
@@ -393,7 +404,7 @@ def load_split_file(path: Path) -> dict[str, frozenset[str]]:
 
 
 @dataclass
-class TauRetailAdapter:
+class TauAdapter:
     """Reads a directory of ``task_*.txt`` files, or one such file, into one record per task.
 
     Options (``--adapter-option KEY=VALUE``): include_policy (boolean; add the
@@ -404,31 +415,67 @@ class TauRetailAdapter:
     when its header records that ``split=``. Without explicit splits, either
     source marking a task ``test*`` excludes it (case-insensitive); tasks without
     train/test membership are retained with a summary warning.
+
+    ``consistency=true`` reads a τ²-bench run's ``results.json`` instead, made with the ReAct
+    agent's call capture, into records for accurate consistency mining (see
+    :mod:`.tau_consistency`); it takes split_file and splits as above, plus tasks
+    (comma-separated task IDs), trial (which trial of each task; default 0), resample_model
+    and samples_from.
     """
 
-    name: str = SOURCE
+    name: str = NAME
     include_policy: bool = False
     include_scenario: bool = False
     splits: frozenset[str] = field(default_factory=frozenset)
     split_file: Path | None = None
+    consistency: bool = False
+    tasks: frozenset[str] = field(default_factory=frozenset)
+    trial: int = 0
+    resample_model: str | None = None
+    samples_from: Path | None = None
     # Explicit split_file selection; None uses header selection or the default test exclusion.
     split_task_keys: frozenset[str] | None = field(default=None, init=False)
 
     default_test_keys: frozenset[str] = field(default_factory=frozenset, init=False)
     known_split_keys: frozenset[str] = field(default_factory=frozenset, init=False)
 
-    def configure(self, options: Mapping[str, str]) -> TauRetailAdapter:
+    def configure(self, options: Mapping[str, str]) -> TauAdapter:
         changes: dict[str, Any] = {}
         for key, value in options.items():
-            if key in ("include_policy", "include_scenario"):
-                changes[key] = option_boolean(SOURCE, key, value)
-            elif key == "splits":
-                changes[key] = frozenset(option_names(SOURCE, key, value))
+            if key in ("include_policy", "include_scenario", "consistency"):
+                changes[key] = option_boolean(NAME, key, value)
+            elif key in ("splits", "tasks"):
+                changes[key] = frozenset(option_names(NAME, key, value))
             elif key == "split_file":
                 changes[key] = Path(value)
+            elif key == "trial":
+                try:
+                    changes[key] = int(value)
+                except ValueError:
+                    raise ValueError(f"{NAME} option trial must be an integer, not {value!r}") from None
+            elif key == "resample_model":
+                changes[key] = value.strip() or None
+            elif key == "samples_from":
+                directory = Path(value.strip()).expanduser()
+                if not value.strip() or not directory.is_dir():
+                    raise ValueError(f"{NAME} option samples_from must be a directory, not {value!r}")
+                changes[key] = directory
             else:
-                raise ValueError(f"Unknown {SOURCE} option {key!r} (expected include_policy, include_scenario, splits, split_file)")
-        return replace(self, **changes)
+                raise ValueError(
+                    f"Unknown {NAME} option {key!r} (expected include_policy, include_scenario, splits, split_file, "
+                    "consistency, tasks, trial, resample_model, samples_from)"
+                )
+        merged = replace(self, **changes)
+        if merged.consistency:
+            if merged.include_policy or merged.include_scenario:
+                # The policy is already the captured system prompt; the scenario is the user
+                # simulator's brief, which the agent never saw.
+                raise ValueError(f"{NAME} options include_policy and include_scenario do not apply with consistency=true")
+            if merged.splits and merged.split_file is None:
+                raise ValueError(f"{NAME} option splits needs split_file with consistency=true (results.json records no split)")
+        elif merged.tasks or merged.trial or merged.resample_model or merged.samples_from:
+            raise ValueError(f"{NAME} options tasks, trial, resample_model and samples_from need consistency=true")
+        return merged
 
     def __post_init__(self) -> None:
         if self.split_file is None:
@@ -445,6 +492,9 @@ class TauRetailAdapter:
     def records(self, path: Path) -> Iterator[AdapterRecord]:
         """Yield one record per task file after selecting files by split.
 
+        With ``consistency=true``, one record per selected simulation of a τ² results.json
+        (see :meth:`consistency_records`).
+
         Default and explicit header selection read headers before yielding records.
         The default summary counts unknown tasks only after successful parsing.
 
@@ -453,6 +503,9 @@ class TauRetailAdapter:
         raises, because then nothing can be read at all, and so does a header split
         filter naming a split no task records. Reading no task at all logs a warning.
         """
+        if self.consistency:
+            yield from self.consistency_records(path)
+            return
         files = _task_files(path)
         skipped = unknown = 0
         unknown_files: set[Path] = set()
@@ -504,6 +557,74 @@ class TauRetailAdapter:
             )
         if not read:
             logger.warning("read no %s task in %s", SOURCE, path)
+
+    def consistency_records(self, path: Path) -> Iterator[AdapterRecord]:
+        """One record per selected simulation of a τ² run (a run directory or its results.json).
+
+        A task is selected when its trial is ``trial``, it is in ``tasks`` (if set), and it is in
+        the split file's ``splits``; without ``splits``, a task in a ``test*`` split is skipped.
+        A simulation that cannot be read (an agent message without a capture) is skipped with a
+        warning; reading none raises, pointing to the recording requirements.
+        """
+        results = path / "results.json" if path.is_dir() else path
+        if not results.is_file():
+            raise ValueError(f"No τ²-bench results.json at {path} (consistency=true reads a tau2 run)")
+        simulations = json.loads(results.read_text(encoding="utf-8"))["simulations"]
+        tasks = {_task_key(task) for task in self.tasks}
+        chosen = []
+        for simulation in simulations:
+            key = _task_key(str(simulation.get("task_id")))
+            if simulation.get("trial", 0) != self.trial or (tasks and key not in tasks):
+                continue
+            if self.split_task_keys is not None and key not in self.split_task_keys:
+                continue
+            if self.split_task_keys is None and key in self.default_test_keys:
+                continue
+            chosen.append(simulation)
+        if not chosen:
+            logger.warning("%s: no simulation selected from %s", NAME, results)
+            return
+        read = 0
+        for simulation in sorted(chosen, key=lambda s: _task_order(str(s["task_id"]))):
+            try:
+                record = self._consistency_record(simulation, results.parent.name)
+            except (ValueError, KeyError, TypeError) as exc:
+                logger.warning("%s: skipping task %s: %s", NAME, simulation["task_id"], exc)
+                continue
+            read += 1
+            yield record
+        if not read:
+            raise ValueError(
+                f"read no τ² simulation from {results} for consistency mining: the agent's messages need a "
+                "react_capture (see 'tau2 consistency mining' in the guideline pipeline README, 'Recording requirements')"
+            )
+
+    def _consistency_record(self, simulation: dict, run: str) -> AdapterRecord:
+        task_id = str(simulation["task_id"])
+        evs = events(simulation)
+        agent_model = next(e["model"] for e in evs if e["kind"] == "act")
+        steps = inference_steps(evs, self.resample_model or plain_model(agent_model) or "")
+        reused = None
+        if self.samples_from is not None and (cached := cached_ir_steps(self.samples_from, task_id)) is not None:
+            reused = attach_cached_samples(steps, cached)
+        reward = (simulation.get("reward_info") or {}).get("reward")
+        metadata: dict[str, Any] = {"run": run, "trial": self.trial, "reward": reward}
+        if reused is not None:
+            metadata["reused_samples"] = reused
+        content: dict[str, Any] = {
+            "messages": record_messages(evs),
+            "inference_steps": steps,
+            "trace_id": task_id,
+            "model": agent_model,
+            "metadata": metadata,
+        }
+        outcome = TrajectoryOutcome(success=reward is not None and float(reward) >= SUCCESS_REWARD)
+        plain = {**content, "outcome": outcome.model_dump(mode="json")}
+        revision = hashlib.sha256(json.dumps(plain, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+        batch = TrajectoryBatch(
+            source=CONSISTENCY_SOURCE, conversation_id=f"{run}/{task_id}", batch_id=f"trial{self.trial}", revision=revision
+        )
+        return AdapterRecord(**content, outcome=outcome, batch=batch)
 
     def _by_header_split(self, path: Path, files: list[Path]) -> list[Path]:
         """The files whose header records one of self.splits; a ValueError when a listed split is recorded nowhere."""
@@ -562,3 +683,11 @@ class TauRetailAdapter:
         revision = hashlib.sha256(json.dumps(plain, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
         batch = TrajectoryBatch(source=SOURCE, conversation_id=source_task, batch_id=task_id, revision=revision)
         return AdapterRecord(**content, outcome=outcome, batch=batch)
+
+
+def _task_order(task_id: str) -> tuple[int, str]:
+    return (int(task_id), "") if task_id.isdigit() else (1 << 30, task_id)
+
+
+# The adapter's earlier name, kept so existing imports keep working.
+TauRetailAdapter = TauAdapter
