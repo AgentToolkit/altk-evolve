@@ -170,9 +170,11 @@ def _turn_output(step: dict) -> str:
     produced on this turn; ``prompts[-1]`` can carry an adjacent helper agent's
     output when CUGA merges prompts across calls (see module docstring)."""
     if step.get("name") == TOOL_CALL_STEP:
-        # Its data is the tool calls; any text the model wrote beside them is the response's.
-        response = structured_call(step)["response"] or {}
-        return _content(response) or call_input_output(step)[1]
+        # Its data is the tool calls; any text the model wrote beside them is the structured
+        # response's. No text stays empty: the flattened assistant entries can belong to a
+        # merged helper call (the classifier's {"auto_continue": true}), and the tool calls are
+        # kept separately.
+        return _content(structured_call(step)["response"] or {})
     data = step.get("data")
     if isinstance(data, str) and data.strip():
         return data

@@ -266,3 +266,14 @@ def test_processor_passes_the_steps_and_the_cuga_renderer(tmp_path: Path, monkey
     )
     assert seen["ir"]["task"] == CUSTOMER and len(seen["ir"]["steps"]) == 2
     assert "=== Step 1: AGENT RESPONSE (reasoning + code) [⚠️ HIGH UNCERTAINTY: 0.5] ===" in seen["text"]
+
+
+def test_a_tool_call_reply_without_text_keeps_an_empty_output(tmp_path: Path):
+    task = fc_task()
+    # A merged helper call (the final-answer classifier) leaves its reply among the flattened entries.
+    task["steps"][0]["prompts"].append({"role": "assistant", "value": '{"auto_continue": true}'})
+    task["steps"][0]["prompts"].insert(0, {"role": "assistant", "value": '{"auto_continue": true}'})
+    rec = record(write_bundle(tmp_path, {"1": task}), "1")
+    first = next(m for m in rec.messages if m["role"] == "assistant")
+    assert first[TURN]["output"] == ""
+    assert "auto_continue" not in render(rec.messages, {})

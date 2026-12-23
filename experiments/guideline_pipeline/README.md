@@ -429,6 +429,13 @@ markers from uncertainty 0.15. Its model and provider are omitted, so they are
 captured when the profile is published. The resampling model is each step's
 `llm_params.model` (`resample_model`).
 
+**Where processing runs.** The `cuga` renderer is registered when
+`experiments.guideline_pipeline.adapters.cuga_consistency` is imported, which `mine --adapter cuga`
+does. A process that runs this profile without the adapter (the API's `POST /trajectories`,
+`evolve processing run`) must import that module first, or each trajectory fails with
+`Unknown trajectory renderer 'cuga'`. `experiments/` is not part of the installed package, so
+the renderer is not declared as an `altk_evolve.trajectory_renderers` entry point.
+
 ```bash
 uv run evolve processing-profiles apply cuga-consistency \
     --file experiments/guideline_pipeline/profiles/cuga_consistency.json --expected-revision 0
