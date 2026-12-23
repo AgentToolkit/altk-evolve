@@ -283,6 +283,39 @@ def fix_fractions(json_str):
     return fixed
 
 
+def _split_top_level_args(params: str) -> list[str]:
+    """Split a call's argument text at commas that are not inside brackets or string literals."""
+    args: list[str] = []
+    current: list[str] = []
+    depth, quote, i = 0, None, 0
+    while i < len(params):
+        ch = params[i]
+        if quote:
+            current.append(ch)
+            if ch == "\\" and i + 1 < len(params):
+                current.append(params[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+            current.append(ch)
+        elif ch in "([{":
+            depth += 1
+            current.append(ch)
+        elif ch in ")]}":
+            depth -= 1
+            current.append(ch)
+        elif ch == "," and depth == 0:
+            args.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    args.append("".join(current))
+    return [arg for arg in args if arg.strip()]
+
+
 def parse_react_aw_response(response: str) -> dict:
     """
     Parse ReAct AppWorld response.
@@ -382,9 +415,11 @@ def parse_react_aw_response(response: str) -> dict:
         return item
 
     params_str = api_call_part[paren_start_in_call + 1 : paren_end_in_call].strip()
-    # normalize the parameter string by removing white space and \n characters
-    params_str = params_str.replace(" ", "")
-    params_str = params_str.replace("\n", "")
+    # One token per top-level argument (split at commas outside brackets and strings), each
+    # with its whitespace removed, joined by single spaces. Token metrics (jaccard) then
+    # compare the calls' sets of arguments, giving partial credit when most arguments match;
+    # for categorical metrics two calls are still the same category only when every argument is.
+    params_str = " ".join("".join(arg.split()) for arg in _split_top_level_args(params_str))
 
     item["API_name"] = api_name
     item["API_params"] = params_str
